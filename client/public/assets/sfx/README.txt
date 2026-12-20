@@ -1,0 +1,29 @@
+Drop Adobe Firefly exported MP3 sound effects into this folder to automatically override the built-in 80s Web Audio synth fallbacks.
+
+Supported filenames:
+- click.mp3
+- meter_lock.mp3
+- swing.mp3
+- bounce.mp3
+- bunker.mp3
+- water.mp3
+- tree.mp3
+- hole_in_one.mp3
+- turn_chime.mp3
+- fanfare.mp3
+- bowl_roll.mp3
+- pin_crash.mp3
+- gutter.mp3
+- strike.mp3
+- spare.mp3
+- race_beep.mp3
+- race_go.mp3
+- turbo_boost.mp3
+- crash.mp3
+- oil_spin.mp3
+- lap_chime.mp3
+- card_deal.mp3
+- chip_bet.mp3
+- check_tap.mp3
+- fold_whoosh.mp3
+- pot_win.mp3

@@ -1,0 +1,16 @@
+# Rust
+/server/target/
+**/target/
+
+# Node / Client
+/client/node_modules/
+/client/dist/
+*.tsbuildinfo
+npm-debug.log*
+.DS_Store
+
+# Env & local DB
+.env
+.env.local
+*.db
+*.sqlite

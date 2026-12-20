@@ -1,0 +1,42 @@
+name: Fly.io Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: fly-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Fly.io
+    runs-on: ubuntu-latest
+    # Runs only when FLY_API_TOKEN is configured in GitHub Repository Secrets.
+    # If you prefer Fly.io's native GitHub auto-deploy integration instead, leave
+    # FLY_API_TOKEN unset so deployments don't trigger twice.
+    steps:
+      - name: Check for FLY_API_TOKEN
+        id: check_token
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          if [ -z "$FLY_API_TOKEN" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "FLY_API_TOKEN secret is not set; skipping GitHub Actions Fly.io deploy."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check_token.outputs.enabled == 'true'
+
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+        if: steps.check_token.outputs.enabled == 'true'
+
+      - name: Deploy container via Fly remote builder
+        if: steps.check_token.outputs.enabled == 'true'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only
