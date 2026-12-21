@@ -23,6 +23,8 @@ export type SfxName =
   | 'turbo_boost'
   | 'crash'
   | 'oil_spin'
+  | 'car_bump'
+  | 'tire_squeal'
   | 'lap_chime'
   | 'card_deal'
   | 'chip_bet'
@@ -261,6 +263,8 @@ class SoundManager {
       'turbo_boost',
       'crash',
       'oil_spin',
+      'car_bump',
+      'tire_squeal',
       'lap_chime',
       'card_deal',
       'chip_bet',
@@ -402,6 +406,14 @@ class SoundManager {
       case 'oil_spin':
         this.tone(ctx, 740, 320, 0.25, 'triangle', 0.11, now);
         this.tone(ctx, 520, 260, 0.22, 'sine', 0.09, now + 0.14);
+        break;
+      case 'car_bump':
+        this.noiseSweep(ctx, 0.12, 700, 160, 0.16, now);
+        this.tone(ctx, 120, 60, 0.12, 'square', 0.1, now);
+        break;
+      case 'tire_squeal':
+        this.noiseSweep(ctx, 0.3, 2600, 1900, 0.05, now);
+        this.tone(ctx, 980, 860, 0.3, 'triangle', 0.035, now);
         break;
       case 'lap_chime':
         [659.25, 880, 1174.66].forEach((freq, i) => {

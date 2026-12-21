@@ -319,6 +319,7 @@ export interface RacerStateView {
   finished: boolean;
   finish_time_ms: number | null;
   cup_points_awarded: number;
+  is_bot: boolean;
 }
 
 export interface RacingStateSnapshot {

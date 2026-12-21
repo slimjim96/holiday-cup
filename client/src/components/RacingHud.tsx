@@ -1,7 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RacingCanvas, type VirtualRaceControls } from '../games/racing/RacingCanvas';
 import type { RacingTelemetryPayload } from '../games/racing/RacingScene';
 import type { MemberView, RoomSnapshot } from '../types/protocol';
+import { useDelayedReveal } from './useDelayedReveal';
+
+const FINISH_HOLD_MS = 2400;
+
+/** Anything without a mouse needs on-screen pedals. */
+const needsTouchPads = () =>
+  !window.matchMedia('(hover: hover) and (pointer: fine) and (min-width: 1025px)').matches;
 
 interface RacingHudProps {
   room: RoomSnapshot;
@@ -28,7 +35,11 @@ export function RacingHud({
 }: RacingHudProps) {
   const racing = room.racing;
   const [spectateTargetId, setSpectateTargetId] = useState<string | null>(null);
+  const [touchOnly] = useState(needsTouchPads);
   const [showTouchPad, setShowTouchPad] = useState(false);
+  const touchPads = touchOnly || showTouchPad;
+  // Let the finish play out before the results cover it
+  const resultsOpen = useDelayedReveal(racing?.phase === 'race_complete', FINISH_HOLD_MS);
   const [virtualControls, setVirtualControls] = useState<VirtualRaceControls>({
     left: false,
     right: false,
@@ -52,6 +63,13 @@ export function RacingHud({
     const id = window.setInterval(() => setNowMs(Date.now()), 250);
     return () => window.clearInterval(id);
   }, []);
+
+  // On small screens the header can push the pedals off the bottom, so bring the playfield into view
+  const playfieldRef = useRef<HTMLDivElement | null>(null);
+  const startedAt = racing?.started_at_ms;
+  useEffect(() => {
+    if (touchPads) playfieldRef.current?.scrollIntoView({ block: 'end' });
+  }, [touchPads, startedAt]);
 
   if (!racing) return null;
 
@@ -86,8 +104,13 @@ export function RacingHud({
                   POSITION:{' '}
                   <strong style={{ color: 'var(--accent-gold)' }}>
                     P{myRankIdx + 1} / {racing.racers.length}
-                  </strong>{' '}
-                  • CONTROLS: <strong style={{ color: '#fff' }}>↑/W GAS • ←/→ STEER • ↓/S BRAKE</strong>
+                  </strong>
+                  {!touchPads && (
+                    <>
+                      {' '}
+                      • CONTROLS: <strong style={{ color: '#fff' }}>↑/W GAS • ←/→ STEER • ↓/S BRAKE</strong>
+                    </>
+                  )}
                 </>
               ) : (
                 <>
@@ -99,7 +122,7 @@ export function RacingHud({
         </div>
 
         {/* Live Racer Standings Strip (also clickable for Spectators to switch cars!) */}
-        <div className="golf-turn-strip">
+        <div className="golf-turn-strip racing-strip">
           {racing.racers.map((r, idx) => {
             const isSelectedCam = isSpectating && focusedRacer?.player_id === r.player_id;
             const isMe = r.player_id === myId;
@@ -139,7 +162,7 @@ export function RacingHud({
 
           {secondsLeft !== null && racing.phase === 'racing' && (
             <span
-              className="font-display"
+              className="font-display racing-strip-pinned"
               style={{
                 padding: '4px 10px',
                 borderRadius: 8,
@@ -153,19 +176,19 @@ export function RacingHud({
             </span>
           )}
 
-          {!isSpectating && (
+          {!isSpectating && !touchOnly && (
             <button
               type="button"
               className="btn btn-ghost btn-sm"
               onClick={() => setShowTouchPad((v) => !v)}
               title="Toggle on-screen touch pedals"
             >
-              TOUCH: {showTouchPad ? 'ON' : 'AUTO'}
+              TOUCH: {showTouchPad ? 'ON' : 'OFF'}
             </button>
           )}
 
           {isHost && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onReturnToLobby}>
+            <button type="button" className="btn btn-ghost btn-sm racing-strip-pinned" onClick={onReturnToLobby}>
               LOBBY
             </button>
           )}
@@ -173,7 +196,7 @@ export function RacingHud({
       </div>
 
       {/* Main Pseudo-3D Pole Position Canvas */}
-      <div className="golf-canvas-wrap">
+      <div ref={playfieldRef} className="golf-canvas-wrap racing-canvas-wrap">
         <RacingCanvas
           racing={racing}
           myId={myId}
@@ -181,11 +204,12 @@ export function RacingHud({
           theme={room.config.theme}
           companyName={room.config.company_name}
           virtualControls={virtualControls}
+          touchPads={touchPads && !isSpectating}
           onTelemetry={onTelemetry}
         />
 
-        {!isSpectating && racing.phase !== 'race_complete' && !myRacer?.finished && (
-          <div className={`racing-touch-controls ${showTouchPad ? '' : 'auto-hide'}`}>
+        {touchPads && !isSpectating && racing.phase !== 'race_complete' && !myRacer?.finished && (
+          <div className="racing-touch-controls">
             <div className="racing-touch-group">
               <button
                 type="button"
@@ -248,19 +272,19 @@ export function RacingHud({
         )}
 
         {/* Final Race Podium Overlay */}
-        {racing.phase === 'race_complete' && (
+        {resultsOpen && (
           <div className="shot-overlay-backdrop">
             <div className="shot-overlay-card">
               <div style={{ textAlign: 'center', marginBottom: 16 }}>
                 <div className="font-arcade" style={{ fontSize: 16, color: 'var(--accent-gold)', marginBottom: 6 }}>
-                  🏁 CHECKERED FLAG — GRAND PRIX COMPLETE!
+                  🏁 CHECKERED FLAG!
                 </div>
                 <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
                   {racing.track.name} • Cup points awarded to session standings!
                 </div>
               </div>
 
-              <table className="score-table">
+              <table className="score-table racing-results">
                 <thead>
                   <tr>
                     <th>POS</th>
@@ -279,11 +303,12 @@ export function RacingHud({
                         P{idx + 1}
                       </td>
                       <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '2px 8px' }}>
                           <span className="member-avatar" style={{ background: r.player_color }}>
                             {r.player_initials}
                           </span>
                           <span style={{ fontWeight: 600 }}>{r.player_name}</span>
+                          {r.is_bot && <span className="tag tag-spec">CPU</span>}
                           {idx === 0 && <span className="tag tag-host">WINNER</span>}
                         </div>
                       </td>
@@ -294,7 +319,7 @@ export function RacingHud({
                         className="font-display"
                         style={{ textAlign: 'right', fontWeight: 800, color: 'var(--accent-green)' }}
                       >
-                        +{r.cup_points_awarded}
+                        {r.is_bot ? '–' : `+${r.cup_points_awarded}`}
                       </td>
                     </tr>
                   ))}

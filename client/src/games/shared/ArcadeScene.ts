@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { ArcadeGraphics } from './ArcadeGraphics';
 
 /** Logical canvas size every scene lays out against, whatever the real pixel density is. */
 export const ARCADE_W = 1280;
@@ -33,6 +34,7 @@ export class ArcadeScene extends Phaser.Scene {
 
     const createText = this.add.text.bind(this.add);
     this.add.text = (x, y, text, style) => createText(x, y, text, style).setResolution(this.renderScale);
+    this.add.graphics = (config) => this.add.existing(new ArcadeGraphics(this, config));
 
     this.events.on(Phaser.Scenes.Events.UPDATE, this.watchFrameTime, this);
   }

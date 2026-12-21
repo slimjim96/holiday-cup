@@ -420,6 +420,7 @@ pub struct RacerStateView {
     pub finished: bool,
     pub finish_time_ms: Option<u64>,
     pub cup_points_awarded: i32,
+    pub is_bot: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

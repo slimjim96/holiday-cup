@@ -17,6 +17,7 @@ interface RacingCanvasProps {
   theme: ThemeId;
   companyName: string;
   virtualControls: VirtualRaceControls;
+  touchPads: boolean;
   onTelemetry: (payload: RacingTelemetryPayload) => void;
 }
 
@@ -27,6 +28,7 @@ export function RacingCanvas({
   theme,
   companyName,
   virtualControls,
+  touchPads,
   onTelemetry,
 }: RacingCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -62,6 +64,10 @@ export function RacingCanvas({
   useEffect(() => {
     sceneRef.current?.setVirtualControls(virtualControls);
   }, [virtualControls]);
+
+  useEffect(() => {
+    sceneRef.current?.setGaugesOnTop(touchPads);
+  }, [touchPads]);
 
   return (
     <div className="arcade-viewport-frame">

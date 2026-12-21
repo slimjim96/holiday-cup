@@ -8,6 +8,18 @@ import type {
   ThemeId,
   TrackObjectDef,
 } from '../../types/protocol';
+import {
+  bumpCar,
+  cornerSpeed,
+  MAX_NORMAL_SPEED,
+  MAX_TURBO_SPEED,
+  objectLapZ,
+  sampleTrack,
+  SPEED_TO_UNITS,
+  stepCar,
+  updateDraft,
+  type CarMotion,
+} from './racingPhysics';
 import { blendColor, drawArcadeBezel, hexToNum } from '../shared/arcadeHud';
 import { ArcadeScene } from '../shared/ArcadeScene';
 import { ConfettiCannon, GlowPool, RoadWeather } from '../shared/arcadeFx';
@@ -31,12 +43,15 @@ interface ProjectedSegment {
   roadW: number;
   scale: number;
   clipY: number;
+  xAccum: number;
+  yAccum: number;
   segIndex: number;
   worldLapZ: number;
   hill: number;
 }
 
 interface InterpolatedRival {
+  finished: boolean;
   progress: number;
   laneX: number;
   speed: number;
@@ -49,9 +64,23 @@ interface InterpolatedRival {
 
 const SEG_LEN = 4.0;
 const DRAW_SEGS = 92;
-const MAX_NORMAL_SPEED = 174; // MPH display & units/sec scaling
-const MAX_TURBO_SPEED = 236;
-const SPEED_TO_UNITS = 0.62; // 174 MPH -> ~108 track units/sec (~45s for 2 laps)
+/** The camera trails the car, so things reach the bumper on screen exactly when they hit it. */
+const CHASE_GAP = 12;
+const CAM_DEPTH = 1.05;
+const CAM_HEIGHT = 1.65;
+const ROAD_HALF_W = 1.15;
+/** Car width as a share of the half-road at the same depth. */
+const CAR_ROAD_SHARE = 0.25;
+
+const newCar = (): CarMotion => ({
+  progress: 0,
+  laneX: 0,
+  speed: 0,
+  steer: 0,
+  boostTimer: 0,
+  spinTimer: 0,
+  draft: 0,
+});
 
 export class RacingScene extends ArcadeScene {
   private callbacks: RacingSceneCallbacks | null = null;
@@ -109,14 +138,14 @@ export class RacingScene extends ArcadeScene {
 
   // Local car physics (for active racer)
   private initializedLocal = false;
-  private localProgress = 0;
-  private localLaneX = 0;
-  private localSpeed = 0;
+  private car: CarMotion = newCar();
   private localLap = 1;
-  private steerInput = 0;
   private braking = false;
-  private boostTimer = 0;
-  private spinTimer = 0;
+  private sliding = false;
+  private offRoad = false;
+  private bumpCooldown = 0;
+  private squealCooldown = 0;
+  private raceStartedAt = 0;
   private shakeTimer = 0;
   private hitCooldowns = new Map<number, number>();
   private lastTelemetryAt = 0;
@@ -131,6 +160,7 @@ export class RacingScene extends ArcadeScene {
 
   // Smoothly interpolated rivals & spectate camera
   private rivals = new Map<string, InterpolatedRival>();
+  private gaugesOnTop = false;
 
   constructor() {
     super('RacingScene');
@@ -143,6 +173,12 @@ export class RacingScene extends ArcadeScene {
     brake: boolean;
   }): void {
     this.virtualControls = controls;
+  }
+
+  /** Moves the gauges clear of on-screen pedals. */
+  public setGaugesOnTop(onTop: boolean): void {
+    this.gaugesOnTop = onTop;
+    this.layoutHud();
   }
 
   public setBridge(
@@ -292,17 +328,17 @@ export class RacingScene extends ArcadeScene {
     const boxW = 240;
     const boxH = 104;
     const bx = w - boxW - 14;
-    const by = h - boxH - 14;
+    const by = this.gaugesOnTop ? 14 : h - boxH - 14;
 
     this.speedText?.setPosition(bx + 16, by + 51);
     this.mphUnitText?.setPosition(bx + 98, by + 55);
     this.gearBadgeText?.setPosition(bx + boxW - 14, by + 51);
     this.statusHintText?.setPosition(bx + boxW / 2, by + boxH - 14);
 
-    const pW = Math.min(310, w * 0.34);
+    const pW = this.compact ? w - boxW - 42 : 310;
     const pH = 58;
     const px = 14;
-    const py = h - pH - 14;
+    const py = this.gaugesOnTop ? 14 : h - pH - 14;
     this.progressTitleText?.setPosition(px + 14, py + 14);
     this.progressLapText?.setPosition(px + pW - 14, py + 14);
 
@@ -315,12 +351,14 @@ export class RacingScene extends ArcadeScene {
     }
     this.latestState = state;
 
+    if (state.started_at_ms !== this.raceStartedAt) this.resetForNewRace(state.started_at_ms);
+
     const myRacer = state.racers.find((r) => r.player_id === this.myId);
     if (myRacer && !this.initializedLocal) {
       this.initializedLocal = true;
-      this.localProgress = myRacer.progress;
-      this.localLaneX = myRacer.lane_x;
-      this.localSpeed = myRacer.speed;
+      this.car.progress = myRacer.progress;
+      this.car.laneX = myRacer.lane_x;
+      this.car.speed = myRacer.speed;
       this.localLap = myRacer.lap;
     }
 
@@ -337,6 +375,7 @@ export class RacingScene extends ArcadeScene {
           targetProgress: r.progress,
           targetLaneX: r.lane_x,
           targetSpeed: r.speed,
+          finished: r.finished,
         });
       } else {
         existing.targetProgress = r.progress;
@@ -344,8 +383,28 @@ export class RacingScene extends ArcadeScene {
         existing.targetSpeed = r.speed;
         existing.boosting = r.boosting;
         existing.spinning = r.spinning;
+        existing.finished = r.finished;
       }
     }
+    // Anyone who left the room must not linger as an invisible car to crash into
+    for (const id of this.rivals.keys()) {
+      if (!state.racers.some((r) => r.player_id === id)) this.rivals.delete(id);
+    }
+  }
+
+  /** "Race again" keeps this scene mounted, so everything from the last race has to go. */
+  private resetForNewRace(startedAt: number): void {
+    this.raceStartedAt = startedAt;
+    this.initializedLocal = false;
+    this.car = newCar();
+    this.localLap = 1;
+    this.rivals.clear();
+    this.hitCooldowns.clear();
+    this.fxParticles = [];
+    this.raceElapsed = 0;
+    this.lastCountdownNum = 4;
+    this.goSoundPlayed = false;
+    this.celebrated = false;
   }
 
   public update(time: number, deltaMs: number): void {
@@ -360,7 +419,18 @@ export class RacingScene extends ArcadeScene {
 
     // Smoothly interpolate all server-tracked racers
     for (const rv of this.rivals.values()) {
+      if (rv.finished) {
+        // The server parks finishers on the line; let them roll on out of everyone's way
+        rv.speed = Math.max(130, rv.speed - dt * 20);
+        rv.progress += rv.speed * SPEED_TO_UNITS * dt;
+        continue;
+      }
       const lerp = Math.min(1, dt * 11);
+      // Keep rolling between updates; easing toward the last known spot would trail by a car length
+      if (state.phase === 'racing') {
+        rv.targetProgress += rv.targetSpeed * SPEED_TO_UNITS * dt;
+        rv.progress += rv.targetSpeed * SPEED_TO_UNITS * dt;
+      }
       rv.progress = Phaser.Math.Linear(rv.progress, rv.targetProgress, lerp);
       rv.laneX = Phaser.Math.Linear(rv.laneX, rv.targetLaneX, lerp);
       rv.speed = Phaser.Math.Linear(rv.speed, rv.targetSpeed, lerp);
@@ -377,18 +447,18 @@ export class RacingScene extends ArcadeScene {
       this.stepLocalCarPhysics(dt, time, state.track);
     } else if (myRacer && myRacer.finished) {
       // Gently coast past finish line
-      this.localSpeed = Math.max(40, this.localSpeed - dt * 65);
-      this.localProgress += this.localSpeed * SPEED_TO_UNITS * dt * 0.4;
-      this.boostTimer = 0;
-      this.spinTimer = 0;
+      this.car.speed = Math.max(40, this.car.speed - dt * 65);
+      this.car.progress += this.car.speed * SPEED_TO_UNITS * dt * 0.4;
+      this.car.boostTimer = 0;
+      this.car.spinTimer = 0;
     }
 
     // Determine whose chase cam we are rendering (my car if racing, or chosen spectate target / race leader)
-    let camProgress = this.localProgress;
-    let camLaneX = this.localLaneX;
-    let camSpeed = this.localSpeed;
-    let camBoosting = this.boostTimer > 0;
-    let camSpinning = this.spinTimer > 0;
+    let camProgress = this.car.progress;
+    let camLaneX = this.car.laneX;
+    let camSpeed = this.car.speed;
+    let camBoosting = this.car.boostTimer > 0;
+    let camSpinning = this.car.spinTimer > 0;
     let camCarColor = myRacer?.player_color ?? '#38f9ff';
     let camRacerId = myRacer?.player_id ?? null;
 
@@ -409,7 +479,7 @@ export class RacingScene extends ArcadeScene {
     }
 
     // Update horizon curve parallax & spark particles
-    const curSeg = this.sampleTrackAt(state.track, camProgress);
+    const curSeg = sampleTrack(state.track, camProgress);
     this.skyOffset += curSeg.curve * camSpeed * dt * 0.0045;
     for (let i = this.fxParticles.length - 1; i >= 0; i--) {
       const p = this.fxParticles[i];
@@ -422,8 +492,7 @@ export class RacingScene extends ArcadeScene {
 
     if (myRacer?.finished && !this.celebrated) {
       this.celebrated = true;
-      const pal = getTheme(this.themeId).phaser;
-      this.confetti.celebrate(this.viewW, this.viewH, [pal.primary, pal.secondary, pal.gold, pal.green]);
+      if (state.racers.indexOf(myRacer) < 3) this.throwConfetti();
     }
     this.confetti.update(dt);
 
@@ -452,7 +521,28 @@ export class RacingScene extends ArcadeScene {
     );
   }
 
+  private throwConfetti(): void {
+    const pal = getTheme(this.themeId).phaser;
+    this.confetti.celebrate(this.viewW, this.viewH, [pal.primary, pal.secondary, pal.gold, pal.green]);
+  }
+
+  private get compact(): boolean {
+    return this.viewW < 700;
+  }
+
+  private get carY(): number {
+    return this.viewH - 76;
+  }
+
   private updateCountdownBanner(state: RacingStateSnapshot): void {
+    const place = state.racers.findIndex((r) => r.player_id === this.myId && r.finished) + 1;
+    if (place > 0) {
+      this.centerBanner
+        .setText(place === 1 ? 'YOU WIN!' : `P${place} OF ${state.racers.length}`)
+        .setColor(place <= 3 ? '#ffd93d' : '#f4f8ff')
+        .setVisible(true);
+      return;
+    }
     if (state.phase === 'countdown' && state.phase_ends_at_ms) {
       // No state arrives during the countdown, so estimate server time from the local clock
       const msLeft = state.phase_ends_at_ms - (Date.now() + this.serverClockOffsetMs);
@@ -476,10 +566,12 @@ export class RacingScene extends ArcadeScene {
       }
       if (this.raceElapsed < 0.9) {
         this.centerBanner.setText('GO!!').setColor('#4dff88').setVisible(true);
-      } else if (this.boostTimer > 1.35) {
+      } else if (this.car.boostTimer > 1.35) {
         this.centerBanner.setText('TURBO BOOST!').setColor('#38f9ff').setVisible(true);
-      } else if (this.spinTimer > 0.25) {
+      } else if (this.car.spinTimer > 0.25) {
         this.centerBanner.setText('OIL SPIN!').setColor('#ff4fd8').setVisible(true);
+      } else if (this.offRoad && this.car.speed > 60) {
+        this.centerBanner.setText('OFF TRACK').setColor('#ffd93d').setVisible(true);
       } else {
         this.centerBanner.setVisible(false);
       }
@@ -495,9 +587,9 @@ export class RacingScene extends ArcadeScene {
     const rightPressed = Boolean(this.keyRight?.isDown || this.keyD?.isDown || this.virtualControls.right);
 
     this.braking = brakePressed;
-    this.boostTimer = Math.max(0, this.boostTimer - dt);
-    this.spinTimer = Math.max(0, this.spinTimer - dt);
     this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+    this.bumpCooldown = Math.max(0, this.bumpCooldown - dt);
+    this.squealCooldown = Math.max(0, this.squealCooldown - dt);
 
     // Decrement object hit cooldowns
     for (const [id, rem] of this.hitCooldowns.entries()) {
@@ -505,52 +597,42 @@ export class RacingScene extends ArcadeScene {
       else this.hitCooldowns.set(id, rem - dt);
     }
 
-    const offRoad = Math.abs(this.localLaneX) > 1.03;
-    const targetMax = this.boostTimer > 0 ? MAX_TURBO_SPEED : offRoad ? 92 : MAX_NORMAL_SPEED;
-
-    if (this.boostTimer > 0) {
-      this.localSpeed = Math.min(MAX_TURBO_SPEED, this.localSpeed + 190 * dt);
-    } else if (accelPressed) {
-      const accel = this.localSpeed < 90 ? 115 : 72;
-      this.localSpeed = Math.min(targetMax, this.localSpeed + accel * dt);
-    } else if (brakePressed) {
-      this.localSpeed = Math.max(0, this.localSpeed - 170 * dt);
-    } else {
-      // Gentle arcade coasting (easy to keep momentum if player briefly taps gas)
-      this.localSpeed = Math.max(0, this.localSpeed - 36 * dt);
-    }
-
-    if (offRoad && this.localSpeed > 95 && this.boostTimer <= 0) {
-      this.localSpeed = Math.max(92, this.localSpeed - 110 * dt);
-    }
-
-    // Steering + centrifugal road curve push
-    const rawSteer = (rightPressed ? 1 : 0) - (leftPressed ? 1 : 0);
-    this.steerInput = Phaser.Math.Linear(this.steerInput, rawSteer, Math.min(1, dt * 12));
-
-    const speedRatio = Phaser.Math.Clamp(this.localSpeed / MAX_NORMAL_SPEED, 0.15, 1.25);
-    const seg = this.sampleTrackAt(track, this.localProgress);
-    const centrifugal = -seg.curve * speedRatio * speedRatio * 0.72;
-    const spinWobble = this.spinTimer > 0 ? Math.sin(this.animTime * 28) * 1.45 : 0;
-    const steerControl = this.spinTimer > 0 ? 0.35 : 1.55;
-
-    this.localLaneX = Phaser.Math.Clamp(
-      this.localLaneX + (this.steerInput * steerControl * speedRatio + centrifugal + spinWobble) * dt,
-      -1.32,
-      1.32,
+    const steer = (rightPressed ? 1 : 0) - (leftPressed ? 1 : 0);
+    const others = [...this.rivals]
+      .filter(([id, rival]) => id !== this.myId && !rival.finished)
+      .map(([, rival]) => rival);
+    updateDraft(this.car, others, dt);
+    const { sliding, offRoad } = stepCar(
+      this.car,
+      { steer, gas: accelPressed, brake: brakePressed },
+      track,
+      dt,
+      this.animTime,
     );
+    this.sliding = sliding;
+    this.offRoad = offRoad;
+    if (sliding || offRoad) this.kickUpDust(offRoad, dt);
+    if (sliding && this.squealCooldown <= 0) {
+      this.squealCooldown = 0.42;
+      sound.play('tire_squeal');
+    }
+    if (offRoad && this.car.speed > 50) this.shakeTimer = Math.max(this.shakeTimer, 0.05);
 
-    // Advance track progress
+    for (const rival of others) {
+      const contact = bumpCar(this.car, rival, dt);
+      if (!contact || this.bumpCooldown > 0) continue;
+      this.bumpCooldown = 0.4;
+      this.shakeTimer = contact === 'rear' ? 0.24 : 0.14;
+      this.spawnCarBurst(0xffb03a, contact === 'rear' ? 12 : 7);
+      sound.play('car_bump');
+    }
+
     const totalDist = track.lap_length * track.total_laps;
-    this.localProgress = Math.min(
-      totalDist,
-      this.localProgress + this.localSpeed * SPEED_TO_UNITS * dt,
-    );
 
     // Check lap crossing chime
     const newLap = Math.min(
       track.total_laps,
-      Math.floor(Math.max(0, this.localProgress) / track.lap_length) + 1,
+      Math.floor(Math.max(0, this.car.progress) / track.lap_length) + 1,
     );
     if (newLap > this.localLap) {
       this.localLap = newLap;
@@ -558,13 +640,13 @@ export class RacingScene extends ArcadeScene {
     }
 
     // Check collisions with deterministic track objects (Turbo Pads, Oil Slicks, Barriers, Traffic)
-    const lapZ = ((this.localProgress % track.lap_length) + track.lap_length) % track.lap_length;
+    const lapZ = ((this.car.progress % track.lap_length) + track.lap_length) % track.lap_length;
     for (const obj of track.objects) {
       if (this.hitCooldowns.has(obj.id)) continue;
       const objZ = this.effectiveObjectLapZ(obj, track.lap_length);
       let dz = Math.abs(objZ - lapZ);
       if (dz > track.lap_length * 0.5) dz = track.lap_length - dz;
-      const dx = Math.abs(obj.lane_x - this.localLaneX);
+      const dx = Math.abs(obj.lane_x - this.car.laneX);
 
       const hitZ = obj.kind === 'turbo_pad' ? 6.5 : 4.5;
       const hitX = obj.kind === 'turbo_pad' ? 0.34 : 0.27;
@@ -572,19 +654,19 @@ export class RacingScene extends ArcadeScene {
       if (dz < hitZ && dx < hitX) {
         this.hitCooldowns.set(obj.id, 1.3);
         if (obj.kind === 'turbo_pad') {
-          this.boostTimer = 1.95;
-          this.localSpeed = Math.max(this.localSpeed + 55, 205);
+          this.car.boostTimer = 1.95;
+          this.car.speed = Math.max(this.car.speed + 55, 205);
           this.spawnCarBurst(0x36e8ff, 12);
           sound.play('turbo_boost');
         } else if (obj.kind === 'oil_slick') {
-          this.spinTimer = 0.95;
-          this.localSpeed *= 0.62;
+          this.car.spinTimer = 0.95;
+          this.car.speed *= 0.62;
           this.spawnCarBurst(0xb86bff, 14);
           sound.play('oil_spin');
         } else {
           // Barrier or Traffic Car crash!
-          this.localSpeed *= 0.32;
-          this.boostTimer = 0;
+          this.car.speed *= 0.32;
+          this.car.boostTimer = 0;
           this.shakeTimer = 0.32;
           this.spawnCarBurst(0xff9f1c, 18);
           sound.play('crash');
@@ -593,34 +675,38 @@ export class RacingScene extends ArcadeScene {
     }
 
     // Broadcast telemetry to Rust server every ~75ms (or immediately on finish)
-    if (nowTimeMs - this.lastTelemetryAt >= 75 || this.localProgress >= totalDist) {
+    if (nowTimeMs - this.lastTelemetryAt >= 75 || this.car.progress >= totalDist) {
       this.lastTelemetryAt = nowTimeMs;
       this.callbacks?.onTelemetry({
-        progress: this.localProgress,
-        lane_x: this.localLaneX,
-        speed: this.localSpeed,
-        boosting: this.boostTimer > 0,
-        spinning: this.spinTimer > 0,
+        progress: this.car.progress,
+        lane_x: this.car.laneX,
+        speed: this.car.speed,
+        boosting: this.car.boostTimer > 0,
+        spinning: this.car.spinTimer > 0,
       });
     }
   }
 
   private effectiveObjectLapZ(obj: TrackObjectDef, lapLength: number): number {
-    if (obj.kind === 'traffic_car') {
-      // Traffic cars cruise forward smoothly along the circuit
-      return (obj.z + this.raceElapsed * 38) % lapLength;
-    }
-    return obj.z;
+    return objectLapZ(obj, lapLength, this.raceElapsed);
   }
 
-  private sampleTrackAt(track: RacingTrack, worldZ: number): { curve: number; hill: number } {
-    const lapZ = ((worldZ % track.lap_length) + track.lap_length) % track.lap_length;
-    for (const seg of track.segments) {
-      if (lapZ >= seg.start_z && lapZ < seg.end_z) {
-        return { curve: seg.curve, hill: seg.hill };
-      }
+  /** Tyre smoke from the rear wheels, or whatever the verge is made of. */
+  private kickUpDust(offRoad: boolean, dt: number): void {
+    if (this.car.speed < 40 || Math.random() > dt * 60) return;
+    const pal = getTheme(this.themeId).phaser;
+    for (const side of [-1, 1]) {
+      this.fxParticles.push({
+        x: this.viewW * 0.5 + this.car.steer * 22 + side * 52 + (Math.random() - 0.5) * 14,
+        y: this.carY + 26,
+        vx: side * 40 - this.car.steer * 90 + (Math.random() - 0.5) * 60,
+        vy: -70 - Math.random() * 80,
+        age: 0,
+        maxAge: 0.3 + Math.random() * 0.2,
+        color: offRoad ? blendColor(pal.grassB, 0xffffff, 0.35) : 0xc9cfdf,
+        size: offRoad ? 6 + Math.random() * 5 : 5 + Math.random() * 3,
+      });
     }
-    return { curve: 0, hill: 0 };
   }
 
   // ============================================================================
@@ -629,7 +715,7 @@ export class RacingScene extends ArcadeScene {
 
   private renderPolePositionFrame(
     state: RacingStateSnapshot,
-    camProgress: number,
+    carProgress: number,
     camLaneX: number,
     camSpeed: number,
     camBoosting: boolean,
@@ -639,6 +725,7 @@ export class RacingScene extends ArcadeScene {
   ): void {
     const w = this.viewW;
     const h = this.viewH;
+    const camProgress = carProgress - CHASE_GAP;
     const horizonY = h * 0.44;
     const shakeX = this.shakeTimer > 0 ? Math.sin(this.animTime * 60) * 7 : 0;
     const shakeY = this.shakeTimer > 0 ? Math.cos(this.animTime * 52) * 5 : 0;
@@ -651,13 +738,19 @@ export class RacingScene extends ArcadeScene {
     const baseSegIndex = Math.floor(camProgress / SEG_LEN);
     const segOffset = camProgress - baseSegIndex * SEG_LEN;
     const segPercent = segOffset / SEG_LEN;
-    const camDepth = 1.05;
-    const camHeight = 1.65;
-    const roadHalfW = 1.15;
+    const place = (relZ: number, xAccum: number, yAccum: number) => {
+      const scale = CAM_DEPTH / (relZ * 0.075);
+      return {
+        scale,
+        screenX: w * 0.5 + shakeX + (xAccum * 0.35 - camLaneX * ROAD_HALF_W) * scale * w * 0.34,
+        screenY: horizonY + shakeY + (CAM_HEIGHT - yAccum * 0.14) * scale * h * 0.24,
+        roadW: ROAD_HALF_W * scale * w * 0.44,
+      };
+    };
 
     // Seed curve & hill derivatives with fractional progress through current segment
     // so curves and hills glide smoothly with zero segment-boundary shudder!
-    const baseSample = this.sampleTrackAt(track, baseSegIndex * SEG_LEN);
+    const baseSample = sampleTrack(track, baseSegIndex * SEG_LEN);
     let dxAccum = -(baseSample.curve * 0.042 * segPercent);
     let xAccum = 0;
     let dyAccum = -(baseSample.hill * 0.018 * segPercent);
@@ -671,16 +764,13 @@ export class RacingScene extends ArcadeScene {
       const relZ = i * SEG_LEN - segOffset;
       if (relZ <= 0.6) continue;
 
-      const sample = this.sampleTrackAt(track, worldZ);
+      const sample = sampleTrack(track, worldZ);
       xAccum += dxAccum;
       dxAccum += sample.curve * 0.042;
       yAccum += dyAccum;
       dyAccum += sample.hill * 0.018;
 
-      const scale = camDepth / (relZ * 0.075);
-      const screenX = w * 0.5 + shakeX + (xAccum * 0.35 - camLaneX * roadHalfW) * scale * w * 0.34;
-      const screenY = horizonY + shakeY + (camHeight - yAccum * 0.14) * scale * h * 0.24;
-      const roadW = roadHalfW * scale * w * 0.44;
+      const { scale, screenX, screenY, roadW } = place(relZ, xAccum, yAccum);
 
       const clampedClip = clipY;
       if (screenY < clipY) {
@@ -695,11 +785,28 @@ export class RacingScene extends ArcadeScene {
         roadW,
         scale,
         clipY: clampedClip,
+        xAccum,
+        yAccum,
         segIndex: baseSegIndex + i,
         worldLapZ: lapZ,
         hill: sample.hill,
       });
     }
+
+    /** Exact spot on the road at a distance, so cars glide instead of stepping between segments. */
+    const roadAt = (relZ: number) => {
+      const idx = Math.floor((relZ - projected[0].z) / SEG_LEN);
+      const near = projected[idx];
+      const far = projected[idx + 1];
+      if (!near || !far) return null;
+      const t = (relZ - near.z) / SEG_LEN;
+      const spot = place(
+        relZ,
+        Phaser.Math.Linear(near.xAccum, far.xAccum, t),
+        Phaser.Math.Linear(near.yAccum, far.yAccum, t),
+      );
+      return spot.screenY > far.clipY + 2 ? null : { idx: idx + 1, ...spot };
+    };
 
     // 3. Draw Road Segments Back-to-Front (Far -> Near)
     const rg = this.roadGfx;
@@ -734,16 +841,14 @@ export class RacingScene extends ArcadeScene {
       const objLapZ = this.effectiveObjectLapZ(obj, track.lap_length);
       let relZ = objLapZ - camLapZ;
       if (relZ < -track.lap_length * 0.5) relZ += track.lap_length;
-      if (relZ <= 2 || relZ >= DRAW_SEGS * SEG_LEN - 8) continue;
-
-      const projIdx = Math.floor(relZ / SEG_LEN);
-      const p = projected[projIdx];
-      if (!p || p.screenY >= p.clipY) continue;
+      if (relZ <= 5) continue;
+      const p = roadAt(relZ);
+      if (!p) continue;
       const sx = p.screenX + obj.lane_x * p.roadW;
       const sy = p.screenY;
       const wScale = p.roadW * 0.24;
 
-      pushSprite(projIdx, () => this.drawTrackObject(rg, obj.kind, sx, sy, wScale));
+      pushSprite(p.idx, () => this.drawTrackObject(rg, obj.kind, sx, sy, wScale));
     }
 
     // Place Live Coworker Rival Cars
@@ -753,14 +858,12 @@ export class RacingScene extends ArcadeScene {
       const rProg = rv ? rv.progress : r.progress;
       const rLaneX = rv ? rv.laneX : r.lane_x;
       const relZ = rProg - camProgress;
-      if (relZ <= 2.5 || relZ >= DRAW_SEGS * SEG_LEN - 8) continue;
-
-      const projIdx = Math.floor(relZ / SEG_LEN);
-      const p = projected[projIdx];
-      if (!p || p.screenY >= p.clipY) continue;
+      if (relZ <= 7) continue;
+      const p = roadAt(relZ);
+      if (!p) continue;
       const sx = p.screenX + rLaneX * p.roadW;
       const sy = p.screenY;
-      const carW = Math.max(10, p.roadW * 0.34);
+      const carW = Math.max(9, p.roadW * CAR_ROAD_SHARE);
       const colorNum = hexToNum(r.player_color, 0x38f9ff);
 
       const lblIdx = rivalLabelIdx++;
@@ -781,7 +884,7 @@ export class RacingScene extends ArcadeScene {
       }
       const lbl = this.rivalLabels[lblIdx];
 
-      pushSprite(projIdx, () => {
+      pushSprite(p.idx, () => {
         this.drawRivalCar(rg, sx, sy, carW, colorNum, r.boosting);
         if (carW > 16) {
           lbl.setText(r.player_initials).setPosition(sx, sy - carW * 0.62).setVisible(true);
@@ -900,20 +1003,27 @@ export class RacingScene extends ArcadeScene {
     }
 
     // Headlight pool on the asphalt ahead of the car
-    this.roadGlow.add(w * 0.5 + shakeX, h - 176, 250, 0xfff1cf, 0.26, 0.42);
+    this.roadGlow.add(w * 0.5 + shakeX, this.carY - 100, 250, 0xfff1cf, 0.26, 0.42);
 
     // 4. Foreground Chase-Cam Player Car + Turbo Speed Lines
     this.drawPlayerCar(w, h, camCarColor, camSpeed, camBoosting, camSpinning, shakeX, shakeY);
 
-    // 4B. OutRun-style Upcoming Sharp-Turn Chevron Warning
-    const aheadSeg = this.sampleTrackAt(track, camProgress + 88);
-    if (state.phase === 'racing' && Math.abs(aheadSeg.curve) >= 0.45 && camSpeed > 50) {
-      const blink = Math.sin(this.animTime * 14) > -0.25;
+    // 4B. Corner warning: gold for a bend, red with a target speed when you are carrying too much
+    let ahead = 0;
+    for (const dz of [30, 60, 90, 125]) {
+      const { curve } = sampleTrack(track, carProgress + dz);
+      if (Math.abs(curve) > Math.abs(ahead)) ahead = curve;
+    }
+    const limit = cornerSpeed(ahead);
+    const tooFast = limit < MAX_NORMAL_SPEED * 0.97 && camSpeed > limit + 4;
+    if (state.phase === 'racing' && Math.abs(ahead) >= 0.55 && camSpeed > 50) {
+      const call = tooFast ? `BRAKE TO ${Math.round(limit / 5) * 5}` : 'CORNER';
       this.turnWarningText
-        .setPosition(w * 0.5, 20)
-        .setText(aheadSeg.curve > 0 ? 'SHARP RIGHT  ►►' : '◄◄  SHARP LEFT')
-        .setColor(pal.goldCss)
-        .setVisible(blink);
+        .setPosition(w * 0.5, this.compact ? 134 : 20)
+        .setText(ahead > 0 ? `${call}  ►►` : `◄◄  ${call}`)
+        .setColor(tooFast ? '#ffffff' : pal.goldCss)
+        .setBackgroundColor(tooFast ? 'rgba(214,32,62,0.92)' : 'rgba(6,11,24,0.85)')
+        .setVisible(!tooFast || Math.sin(this.animTime * 16) > -0.5);
     } else {
       this.turnWarningText.setVisible(false);
     }
@@ -1248,7 +1358,7 @@ export class RacingScene extends ArcadeScene {
       if (blink) this.roadGlow.add(sx, sy - bh - size * 0.12, size * 0.9, 0xffb03a, 0.6);
     } else {
       // Traffic Pace Car (yellow retro sedan)
-      this.drawRivalCar(g, sx, sy, size * 1.3, 0xfbbf24, false);
+      this.drawRivalCar(g, sx, sy, size * (CAR_ROAD_SHARE / 0.24), 0xfbbf24, false);
     }
   }
 
@@ -1302,11 +1412,11 @@ export class RacingScene extends ArcadeScene {
     const g = this.carGfx;
     g.clear();
 
-    const cx = w * 0.5 + shakeX + this.steerInput * 22;
+    const cx = w * 0.5 + shakeX + this.car.steer * 22;
     const bounce = speed > 15 ? Math.sin(this.animTime * 22) * 0.9 : 0;
-    const cy = h - 76 + shakeY + bounce;
+    const cy = this.carY + shakeY + bounce;
     const carColor = hexToNum(colorHex, 0x38f9ff);
-    const lean = spinning ? Math.sin(this.animTime * 26) * 26 : this.steerInput * 10;
+    const lean = spinning ? Math.sin(this.animTime * 26) * 26 : this.car.steer * 10;
 
     // Turbo screen edge speed lines!
     if (boosting) {
@@ -1321,7 +1431,17 @@ export class RacingScene extends ArcadeScene {
     }
 
     // Ground shadow + subtle tire drift skid ribbons when cornering hard or spinning
-    if ((Math.abs(this.steerInput) > 0.65 && speed > 110) || spinning) {
+    if (this.car.draft > 0.35 && !boosting) {
+      // Slipstream: air rushing past on both sides
+      for (let i = 0; i < 8; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const t = (this.animTime * 2.4 + i * 0.37) % 1;
+        g.lineStyle(2, 0xffffff, 0.4 * this.car.draft * (1 - t));
+        const x = cx + side * (60 + t * 74 + (i % 3) * 9);
+        g.lineBetween(x, cy - 66 + t * 84, x + side * 10, cy - 40 + t * 100);
+      }
+    }
+    if (this.sliding || spinning) {
       g.fillStyle(0x050812, 0.48);
       g.fillRect(cx - 56, cy + 28, 12, 22);
       g.fillRect(cx + 44, cy + 28, 12, 22);
@@ -1439,8 +1559,8 @@ export class RacingScene extends ArcadeScene {
   }
 
   private spawnCarBurst(color: number, count: number): void {
-    const cx = this.viewW * 0.5 + this.steerInput * 22;
-    const cy = this.viewH - 76;
+    const cx = this.viewW * 0.5 + this.car.steer * 22;
+    const cy = this.carY;
     for (let i = 0; i < count; i++) {
       const ang = -Math.PI * 0.15 - Math.random() * Math.PI * 0.7;
       const spd = 110 + Math.random() * 220;
@@ -1472,7 +1592,7 @@ export class RacingScene extends ArcadeScene {
     const boxW = 240;
     const boxH = 104;
     const bx = w - boxW - 14;
-    const by = h - boxH - 14;
+    const by = this.gaugesOnTop ? 14 : h - boxH - 14;
 
     drawArcadeBezel(
       g,
@@ -1544,14 +1664,22 @@ export class RacingScene extends ArcadeScene {
       .setBackgroundColor(boosting ? pal.secondaryCss : pal.goldCss);
     this.statusHintText
       .setPosition(bx + boxW / 2, by + boxH - 14)
-      .setText(boosting ? '★ TURBO OVERDRIVE ★' : '↑ GAS  •  ←/→ STEER  •  ↓ BRAKE')
-      .setColor(boosting ? pal.goldCss : pal.textMutedCss);
+      .setText(
+        boosting
+          ? '★ TURBO OVERDRIVE ★'
+          : this.car.draft > 0.35
+            ? 'SLIPSTREAM: PULL OUT TO PASS'
+            : this.gaugesOnTop
+              ? 'HOLD GAS  •  BRAKE FOR BENDS'
+              : '↑ GAS  •  ←/→ STEER  •  ↓ BRAKE',
+      )
+      .setColor(boosting || this.car.draft > 0.35 ? pal.goldCss : pal.textMutedCss);
 
     // 2. Bottom-Left Live Race Progress Bar with Lap Header & Staggered Driver Dots
-    const pW = Math.min(310, w * 0.34);
+    const pW = this.compact ? w - boxW - 42 : 310;
     const pH = 58;
     const px = 14;
-    const py = h - pH - 14;
+    const py = this.gaugesOnTop ? 14 : h - pH - 14;
 
     drawArcadeBezel(g, px, py, pW, pH, pal.primary, pal, 11, false);
 
@@ -1579,7 +1707,7 @@ export class RacingScene extends ArcadeScene {
     state.racers.forEach((r, idx) => {
       const prog =
         r.player_id === this.myId
-          ? this.localProgress
+          ? this.car.progress
           : (this.rivals.get(r.player_id)?.progress ?? r.progress);
       const frac = Phaser.Math.Clamp(prog / Math.max(1, totalDist), 0, 1);
       const dotX = Phaser.Math.Linear(lineX0, lineX1, frac);

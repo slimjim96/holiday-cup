@@ -1406,7 +1406,7 @@ body,
    ============================================================================ */
 .racing-touch-controls {
   position: absolute;
-  inset: auto 18px 82px 18px;
+  inset: auto 18px 26px 18px;
   z-index: 22;
   display: flex;
   align-items: center;
@@ -1454,10 +1454,56 @@ body,
   background: color-mix(in srgb, var(--accent-primary) 26%, rgba(6, 11, 24, 0.9));
 }
 
-@media (hover: hover) and (pointer: fine) and (min-width: 1025px) {
-  /* Keep desktop crisp unless touch is present or user toggles touch pad */
-  .racing-touch-controls.auto-hide {
+@media (max-width: 600px) {
+  /* Pedals sit under the tall phone playfield instead of over the road */
+  .racing-canvas-wrap {
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+  }
+  .racing-touch-controls {
+    position: static;
+    width: 100%;
+    padding: 0 4px;
+  }
+  .racing-touch-btn,
+  .racing-touch-btn.brake,
+  .racing-touch-btn.gas {
+    width: 78px;
+    height: 62px;
+  }
+  .racing-results .member-avatar {
     display: none;
+  }
+  /* One fixed-height row, so the pedals never shift mid-race */
+  .racing-strip {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .racing-strip > * {
+    flex-shrink: 0;
+  }
+  .racing-strip-pinned {
+    order: -1;
+  }
+  .racing-results th,
+  .racing-results td {
+    padding-inline: 5px;
+  }
+}
+
+@media (max-height: 500px) and (min-width: 601px) {
+  /* Landscape phones: the playfield takes the whole screen height */
+  .racing-canvas-wrap {
+    flex: none;
+    padding: 8px;
+  }
+  .racing-canvas-wrap .arcade-viewport-frame {
+    width: min(100%, calc((100dvh - 16px) * 16 / 9));
+    min-height: 0;
   }
 }
 

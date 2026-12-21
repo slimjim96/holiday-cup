@@ -51,7 +51,7 @@ function describeLaunch(room: RoomSnapshot, playerCount: number): string {
     case 'racing':
       return playerCount > 8
         ? `Ready: 2 laps with 8 racers, ${playerCount - 8} spectating.`
-        : `Ready: 2 laps with ${people}.`;
+        : `Ready: 2 laps with ${people}${playerCount < 6 ? ` and ${6 - playerCount} CPU rival${playerCount === 5 ? '' : 's'}` : ''}.`;
     case 'texas_holdem':
       return `Ready: 10 hands with ${people}${playerCount === 1 ? ' and 3 retro bots' : ''}.`;
     case 'scattergories':
@@ -186,7 +186,7 @@ export function LobbyView({
                   </div>
                 ) : room.config.selected_game === 'racing' ? (
                   <div className="format-pill font-display">
-                    2-LAP SPRINT • MAX 8 RACERS + CHASE CAM
+                    2-LAP SPRINT • CPU RIVALS FILL A 6-CAR GRID
                   </div>
                 ) : room.config.selected_game === 'texas_holdem' ? (
                   <div className="format-pill font-display">
