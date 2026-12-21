@@ -315,7 +315,7 @@ impl Room {
                         color: m.color.clone(),
                     })
                     .collect();
-                self.bowling = Some(BowlingMatch::new(players, now));
+                self.bowling = Some(BowlingMatch::new(players, self.config.bowling_bumpers, now));
             }
             GameKind::Racing => {
                 // Enforce 8-racer cap for crisp racing performance; extra players spectate live
@@ -588,6 +588,7 @@ impl RoomManager {
             theme,
             selected_game: GameKind::Golf,
             golf_holes: holes,
+            bowling_bumpers: true,
         };
         self.rooms.insert(code.clone(), Room::new(code.clone(), config));
         code

@@ -356,6 +356,7 @@ async fn handle_client_message(
             theme,
             selected_game,
             golf_holes,
+            bowling_bumpers,
             company_name,
             event_name,
         } => {
@@ -380,6 +381,9 @@ async fn handle_client_message(
                     if matches!(h, 3 | 6 | 9) {
                         room.config.golf_holes = h;
                     }
+                }
+                if let Some(b) = bowling_bumpers {
+                    room.config.bowling_bumpers = b;
                 }
                 if let Some(c) = company_name {
                     if !c.trim().is_empty() {

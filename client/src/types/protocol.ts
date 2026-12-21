@@ -39,6 +39,7 @@ export interface RoomConfig {
   theme: ThemeId;
   selected_game: GameKind;
   golf_holes: number;
+  bowling_bumpers: boolean;
 }
 
 export interface RoomSnapshot {
@@ -271,6 +272,7 @@ export interface BowlingStateSnapshot {
   server_now_ms: number;
   last_roll: BowlingRollRecord | null;
   sheets: BowlingPlayerSheet[];
+  bumpers: boolean;
 }
 
 // ============================================================
@@ -550,6 +552,7 @@ export type ClientMessage =
       theme?: ThemeId;
       selected_game?: GameKind;
       golf_holes?: number;
+      bowling_bumpers?: boolean;
       company_name?: string;
       event_name?: string;
     }

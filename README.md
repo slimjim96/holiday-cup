@@ -14,7 +14,7 @@ Designed for crisp, low-latency multiplayer sessions—up to **12 active players
 - **Controls:** Two separate timing meters — **Strength to Pin** → **Aim to Pin** (`Space` or Click to lock, `P` to peek at the green).
 
 ### 2. Turbo Bowl 1984 (Classic 10 Frames)
-- **Format:** Official 10-frame bowling rules (`0–300`, strike/spare bonuses, 3-ball 10th frame) in round-robin order with a classic 10-frame CRT scoreboard.
+- **Format:** Official 10-frame bowling rules (`0–300`, strike/spare bonuses, 3-ball 10th frame) in round-robin order with a classic 10-frame CRT scoreboard. The host can choose bumpers (on by default) or open gutters in the lobby.
 - **Visuals & Physics:** Elevated wide-perspective neon cosmic alley with maple lane sheen, 3D shaded pins & bowling ball, deterministic ball-pin chain-reaction physics, and a top-right 10-pin rack diagram.
 - **Controls:** 3-step timing challenge — **Lane Position sweep** → **Strength** → **Spin / Hook** (`Space` or Click to lock each step).
 

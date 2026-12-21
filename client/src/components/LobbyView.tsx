@@ -12,6 +12,7 @@ interface LobbyViewProps {
     theme?: ThemeId;
     selected_game?: GameKind;
     golf_holes?: number;
+    bowling_bumpers?: boolean;
   }) => void;
   onUpdateAppearance: (patch: {
     color?: string;
@@ -47,7 +48,7 @@ function describeLaunch(room: RoomSnapshot, playerCount: number): string {
     case 'golf':
       return `Ready: ${room.config.golf_holes} holes with ${people}.`;
     case 'bowling':
-      return `Ready: 10 frames with ${people}.`;
+      return `Ready: 10 frames with ${people}${room.config.bowling_bumpers ? ', bumpers up' : ''}.`;
     case 'racing':
       return playerCount > 8
         ? `Ready: 2 laps with 8 racers, ${playerCount - 8} spectating.`
@@ -181,8 +182,18 @@ export function LobbyView({
                     ))}
                   </div>
                 ) : room.config.selected_game === 'bowling' ? (
-                  <div className="format-pill font-display">
-                    CLASSIC 10 FRAMES • POSITION, POWER &amp; SPIN
+                  <div className="segmented">
+                    {[true, false].map((bumpers) => (
+                      <button
+                        key={String(bumpers)}
+                        type="button"
+                        className={`segmented-btn ${room.config.bowling_bumpers === bumpers ? 'active' : ''}`}
+                        disabled={!isHost}
+                        onClick={() => onUpdateConfig({ bowling_bumpers: bumpers })}
+                      >
+                        {bumpers ? 'BUMPERS UP' : 'OPEN GUTTERS'}
+                      </button>
+                    ))}
                   </div>
                 ) : room.config.selected_game === 'racing' ? (
                   <div className="format-pill font-display">
