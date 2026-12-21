@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { BowlingCanvas } from '../games/bowling/BowlingCanvas';
 import type { BowlingPlayerSheet, MemberView, RoomSnapshot } from '../types/protocol';
+import { useDelayedReveal } from './useDelayedReveal';
+
+const PIN_HOLD_MS = 1700;
 
 interface BowlingHudProps {
   room: RoomSnapshot;
@@ -97,6 +100,12 @@ export function BowlingHud({
     return () => window.clearInterval(id);
   }, []);
 
+  // Leave the pins and the celebration in view before the scoreboard covers them
+  const showOverlay = useDelayedReveal(
+    bowling?.phase === 'frame_summary' || bowling?.phase === 'match_complete',
+    PIN_HOLD_MS,
+  );
+
   if (!bowling) return null;
 
   const me: MemberView | undefined = room.members.find((m) => m.id === myId);
@@ -115,8 +124,6 @@ export function BowlingHud({
     ? Math.max(0, Math.ceil((bowling.phase_ends_at_ms - serverNowEst) / 1000))
     : null;
 
-  const showOverlay =
-    bowling.phase === 'frame_summary' || bowling.phase === 'match_complete';
   const canAdvance =
     isHost || (bowling.last_roll !== null && bowling.last_roll.player_id === myId);
 

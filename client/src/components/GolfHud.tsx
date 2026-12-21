@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { MemberView, RoomSnapshot } from '../types/protocol';
 import { GolfCanvas } from '../games/golf/GolfCanvas';
+import { useDelayedReveal } from './useDelayedReveal';
 
 const LANDING_HOLD_MS = 2000;
 
@@ -45,13 +46,7 @@ export function GolfHud({
   }, []);
 
   // Let everyone see where the ball finished before the scorecard covers the green
-  const [scorecardOpen, setScorecardOpen] = useState(false);
-  useEffect(() => {
-    setScorecardOpen(false);
-    if (golf?.phase !== 'shot_summary') return;
-    const id = window.setTimeout(() => setScorecardOpen(true), LANDING_HOLD_MS);
-    return () => window.clearTimeout(id);
-  }, [golf?.phase, golf?.current_turn_index, golf?.current_hole_index]);
+  const scorecardOpen = useDelayedReveal(golf?.phase === 'shot_summary', LANDING_HOLD_MS);
 
   if (!golf) return null;
 

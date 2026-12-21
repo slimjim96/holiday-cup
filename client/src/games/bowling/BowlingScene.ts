@@ -15,6 +15,7 @@ import {
   hexToNum,
 } from '../shared/arcadeHud';
 import { ArcadeScene } from '../shared/ArcadeScene';
+import { ConfettiCannon, GlowPool } from '../shared/arcadeFx';
 
 type BowlStage = 'idle' | 'position' | 'power' | 'spin' | 'submitted';
 
@@ -65,6 +66,9 @@ export class BowlingScene extends ArcadeScene {
   private laneGfx!: Phaser.GameObjects.Graphics;
   private worldGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
+  private laneGlow!: GlowPool;
+  private worldGlow!: GlowPool;
+  private confetti!: ConfettiCannon;
   private tickerGfx!: Phaser.GameObjects.Graphics;
 
   // Overhead neon marquee text, rolling dry-humor LED ticker, callout & pin-rack header
@@ -153,6 +157,9 @@ export class BowlingScene extends ArcadeScene {
     this.worldGfx = this.add.graphics().setDepth(4);
     this.tickerGfx = this.add.graphics().setDepth(28);
     this.hudGfx = this.add.graphics().setDepth(30);
+    this.laneGlow = new GlowPool(this, 3);
+    this.worldGlow = new GlowPool(this, 6);
+    this.confetti = new ConfettiCannon(this, 18);
 
     // Overhead Rolling Dry-Humor LED Ticker Board (clipped cleanly inside LED housing)
     this.tickerMaskShape = this.make.graphics({ x: 0, y: 0 }, false);
@@ -512,14 +519,94 @@ export class BowlingScene extends ArcadeScene {
     }
 
     // 3. Render 3D Neon Alley, Rolling LED Ticker & Pin Rack HUD
+    this.laneGlow.begin();
+    this.worldGlow.begin();
     this.renderAlley3D(state);
+    this.drawCosmicLighting(state);
+    this.laneGlow.end();
+    this.worldGlow.end();
+    this.confetti.update(dt);
     this.drawOverheadTicker(dt);
     this.drawPinRackHud(state);
+  }
+
+  protected onReduceEffects(): void {
+    this.laneGlow.enabled = false;
+    this.worldGlow.enabled = false;
+  }
+
+  private throwConfetti(count: number): void {
+    const pal = getTheme(this.themeId).phaser;
+    this.confetti.celebrate(this.viewW, this.viewH, [pal.primary, pal.secondary, pal.gold, pal.green], count);
+  }
+
+  /** A neon tube in the alley, with the light narrowing into the distance. */
+  private neonTube(pool: GlowPool, x: number, z: number, y0: number, y1: number, widthFt: number, color: number, alpha: number): void {
+    const pieces = 7;
+    for (let i = 0; i < pieces; i++) {
+      // Shorter pieces up close, where perspective changes fastest
+      const a = this.project(x, y0 + (y1 - y0) * (i / pieces) ** 2, z);
+      const b = this.project(x, y0 + (y1 - y0) * ((i + 1) / pieces) ** 2, z);
+      if (a && b) pool.beam(a.sx, a.sy, b.sx, b.sy, Math.max(5, ((a.scale + b.scale) / 2) * widthFt), color, alpha);
+    }
+  }
+
+  /** Cosmic-bowling light: glowing rails, neon reflected in the lane oil, and roving colour spots. */
+  private drawCosmicLighting(state: BowlingStateSnapshot): void {
+    const pal = getTheme(this.themeId).phaser;
+    const floor = this.laneGlow;
+    const nearY = Math.max(-8, this.camY + 5);
+
+    for (const side of [-1, 1]) {
+      this.neonTube(floor, side * LANE_HALF_W, 0.04, nearY, 64.5, 0.5, pal.primary, 0.6);
+      this.neonTube(floor, side * 4.05, 0.04, nearY, 64, 0.45, pal.secondary, 0.5);
+      // Overhead light mirrored in the oil
+      this.neonTube(floor, side * 0.95, 0.02, Math.max(3, nearY), 60, 0.55, 0xfff0d2, 0.13);
+    }
+    const foulL = this.project(-LANE_HALF_W, 0, 0.02);
+    const foulR = this.project(LANE_HALF_W, 0, 0.02);
+    if (foulL && foulR) floor.beam(foulL.sx, foulL.sy, foulR.sx, foulR.sy, 30, pal.secondary, 0.6);
+
+    // Pin deck: warm spotlight, neon sign, and the sign's reflection running up the lane
+    const deck = this.project(0, 60, 0.4);
+    const sign = this.project(0, 62.5, 4.6);
+    const mirror = this.project(0, 50, 0);
+    if (deck) floor.add(deck.sx, deck.sy, deck.scale * 3.4, 0xffe9c4, 0.5, 0.55);
+    if (sign) {
+      floor.add(sign.sx, sign.sy, sign.scale * 5.2, pal.primary, 0.32, 0.5);
+      floor.add(sign.sx, sign.sy, this.viewW * 0.42, pal.secondary, 0.2, 0.3);
+    }
+    if (mirror && deck) floor.add(mirror.sx, mirror.sy, deck.scale * 2, pal.primary, 0.2, 1.5);
+
+    for (let i = 0; i < 5; i++) {
+      const t = this.animTime * 0.35 + i * 1.7;
+      const spot = this.project(Math.sin(t) * 6.4, 26 + Math.cos(t * 0.8 + i) * 20, 0);
+      const color = [pal.primary, pal.secondary, pal.green, pal.gold, pal.secondary][i];
+      if (spot) floor.add(spot.sx, spot.sy, Phaser.Math.Clamp(spot.scale * 1.7, 14, 130), color, 0.26, 0.4);
+    }
+
+    if (this.ballPos.visible) {
+      const ball = this.project(this.ballPos.x, this.ballPos.y, 0.1);
+      const owner = state.sheets.find((s) => s.player_id === (this.activeRoll?.player_id ?? ''));
+      if (ball) floor.add(ball.sx, ball.sy, ball.scale * 1.5, hexToNum(owner?.player_color, pal.primary), 0.6, 0.5);
+    }
+    for (const sp of this.impactSparks) {
+      const p = this.project(sp.x, sp.y, sp.z);
+      if (p) this.worldGlow.add(p.sx, p.sy, p.scale * 0.45, sp.color, Math.max(0, 1 - sp.age / 0.55) * 0.8);
+    }
+    if (this.calloutText.visible && (this.activeRoll?.is_strike || this.activeRoll?.is_spare)) {
+      const color = this.activeRoll.is_strike ? pal.gold : pal.green;
+      this.worldGlow.add(this.calloutText.x, this.calloutText.y, 260, color, 0.35 + 0.1 * Math.sin(this.animTime * 7), 0.5);
+    }
   }
 
   private drawOverheadTicker(dt: number): void {
     const w = this.viewW;
     const pal = getTheme(this.themeId).phaser;
+    // The narrow phone view has no room for it beside the pin rack
+    this.tickerGfx.setVisible(w >= 900);
+    this.tickerText.setVisible(w >= 900);
+    if (w < 900) return;
     const boxW = Math.min(720, Math.max(360, w - 340));
     const boxH = 34;
     const x0 = Math.round((w - boxW) * 0.5);
@@ -663,9 +750,11 @@ export class BowlingScene extends ArcadeScene {
         this.calloutAge = 0;
         if (roll.is_strike) {
           sound.play('strike');
+          this.throwConfetti(150);
           this.calloutText.setText('★ STRIKE!! ★').setColor('#ffd93d').setVisible(true);
         } else if (roll.is_spare) {
           sound.play('spare');
+          this.throwConfetti(60);
           this.calloutText.setText('★ SPARE! ★').setColor('#4dff88').setVisible(true);
         } else if (roll.is_gutter) {
           this.calloutText.setText('GUTTER!').setColor('#ff4d6d').setVisible(true);
@@ -794,12 +883,7 @@ export class BowlingScene extends ArcadeScene {
     bg.fillGradientStyle(pal.alleyWall, pal.alleyWall, pal.alleyFloor, pal.alleyFloor, 1);
     bg.fillRect(0, h * 0.34, w, h * 0.66);
 
-    // Soft atmospheric overhead cove glow behind the pin deck
     const wallY = h * 0.34;
-    bg.fillStyle(primaryAccent, 0.08);
-    bg.fillEllipse(w * 0.5, wallY - 12, w * 0.72, 130);
-    bg.fillStyle(secondaryAccent, 0.05);
-    bg.fillEllipse(w * 0.5, wallY - 24, w * 0.48, 86);
     bg.lineStyle(1.4, primaryAccent, 0.28);
     bg.lineBetween(0, wallY, w, wallY);
 
@@ -833,15 +917,6 @@ export class BowlingScene extends ArcadeScene {
           bg.fillEllipse(lp.sx, lp.sy, lr * 1.4, lr * 0.45);
         }
       }
-    }
-
-    // Overhead warm spotlight bloom over the pin deck
-    const deckSpot = this.project(0, 61, 1.4);
-    if (deckSpot) {
-      bg.fillStyle(primaryAccent, 0.1);
-      bg.fillEllipse(deckSpot.sx, deckSpot.sy, 320, 125);
-      bg.fillStyle(0xfff4d9, 0.09);
-      bg.fillEllipse(deckSpot.sx, deckSpot.sy, 180, 68);
     }
 
     // 2. Lane Surface, Adjacent Active Lanes, Ball Return, Kickbacks & Masking Unit

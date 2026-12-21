@@ -24,6 +24,7 @@ import {
 } from './golferRenderer';
 import { pickSceneryForHole, SceneryRenderer, type SceneryMeta } from './sceneryRenderer';
 import { ArcadeScene } from '../shared/ArcadeScene';
+import { ConfettiCannon, GlowPool } from '../shared/arcadeFx';
 
 type MeterStage = 'idle' | 'power' | 'aim' | 'submitted';
 
@@ -150,6 +151,10 @@ export class GolfScene extends ArcadeScene {
   private targetCamDownTilt = 0.145;
 
   private terrainMesh: TerrainMesh | null = null;
+  private skyGlow!: GlowPool;
+  private worldGlow!: GlowPool;
+  private confetti!: ConfettiCannon;
+  private confettiShotKey = '';
   private peekingPin = false;
   private animTime = 0;
 
@@ -212,6 +217,9 @@ export class GolfScene extends ArcadeScene {
     this.groundGfx = this.add.graphics().setDepth(2);
     this.worldGfx = this.add.graphics().setDepth(4);
     this.fxGfx = this.add.graphics().setDepth(6);
+    this.skyGlow = new GlowPool(this, 1.2);
+    this.worldGlow = new GlowPool(this, 5);
+    this.confetti = new ConfettiCannon(this, 17);
     this.windParticleGfx = this.add.graphics().setDepth(7);
 
     this.flightTelemetryText = this.add
@@ -910,6 +918,11 @@ export class GolfScene extends ArcadeScene {
     return [...hole.hazards].sort((a, b) => Number(a.kind === 'water') - Number(b.kind === 'water'));
   }
 
+  protected onReduceEffects(): void {
+    this.skyGlow.enabled = false;
+    this.worldGlow.enabled = false;
+  }
+
   private getTerrainMesh(hole: GolfHole): TerrainMesh {
     const key = `${hole.seed}:${this.themeId}:${this.currentScenery.kind}`;
     if (this.terrainMesh?.key === key) return this.terrainMesh;
@@ -1230,9 +1243,18 @@ export class GolfScene extends ArcadeScene {
       this.camYaw,
       this.animTime,
     );
+    this.skyGlow.begin();
+    const light = this.sceneryRenderer.skyLight;
+    if (light) this.skyGlow.add(light.x, light.y, light.radius, light.color, 0.55);
+    this.skyGlow.end();
+
     this.drawSkyBlimp(w, hy, dt);
     this.drawGroundCourse3D(hole, w, h, hy, state);
+    this.worldGlow.begin();
+    this.drawWaterGlints(hole);
     this.drawWorldObjects3D(state);
+    this.worldGlow.end();
+    this.celebrateCloseShot(state, dt);
     this.drawFx3D(state);
 
     this.windParticleGfx.clear();
@@ -1248,6 +1270,35 @@ export class GolfScene extends ArcadeScene {
     );
 
     this.drawWindCompassHud(hole, wind);
+  }
+
+  /** Moonlight catching the ripples. */
+  private drawWaterGlints(hole: GolfHole): void {
+    for (const haz of hole.hazards) {
+      if (haz.kind !== 'water') continue;
+      for (let i = 0; i < 6; i++) {
+        const a = i * 2.4 + haz.x;
+        const reach = 0.2 + ((i * 37) % 50) / 100;
+        const x = haz.x + Math.cos(a) * haz.rx * reach + Math.sin(this.animTime * 0.4 + i) * 0.8;
+        const y = haz.y + Math.sin(a) * haz.ry * reach;
+        const p = this.projectPoint(x, y, this.terrainHeight(hole, x, y));
+        if (!p || p.fwd < 8) continue;
+        const shimmer = Math.max(0, Math.sin(this.animTime * 1.7 + i * 1.9));
+        this.worldGlow.add(p.sx, p.sy, Phaser.Math.Clamp(p.scale * 1.5, 4, 60), 0xc8f1ff, 0.42 * shimmer, 0.22);
+      }
+    }
+  }
+
+  private celebrateCloseShot(state: GolfStateSnapshot, dt: number): void {
+    this.confetti.update(dt);
+    const shot = state.last_shot;
+    if (state.phase !== 'shot_summary' || !shot || shot.in_water || shot.distance_ft > 10) return;
+    const key = `${state.current_hole_index}:${shot.player_id}`;
+    if (key === this.confettiShotKey) return;
+    this.confettiShotKey = key;
+    const pal = getTheme(this.themeId).phaser;
+    const colors = [pal.primary, pal.secondary, pal.gold, pal.green];
+    this.confetti.celebrate(this.viewW, this.viewH, colors, shot.hole_in_one ? 200 : 80);
   }
 
   private computeRelativeWind(hole: GolfHole): {
@@ -1802,6 +1853,7 @@ export class GolfScene extends ArcadeScene {
             g.fillStyle(blendColor(l.lit, this.currentScenery.fogColor, fogT), 1);
             g.fillTriangle(base.sx - lw, ly, base.sx, ly, base.sx, ly - lh);
           }
+          if (pal.motif === 'holiday_lights') this.trimTree(g, base.sx, base.sy, heightPx, radiusPx);
         },
       });
     }
@@ -1832,6 +1884,7 @@ export class GolfScene extends ArcadeScene {
           g.lineTo(pinBase.sx, topY + flagH);
           g.closePath();
           g.fillPath();
+          this.worldGlow.add(pinBase.sx + flagDir * flagW * 0.4, topY + flagH * 0.5, flagW * 1.5, 0xff2e88, 0.38);
         },
       });
     }
@@ -1931,6 +1984,10 @@ export class GolfScene extends ArcadeScene {
             g.fillEllipse(ballGround.sx, ballGround.sy, shRadius * 2.1, shRadius * 0.85);
           }
 
+          if (this.currentBall.z > 0.6) {
+            this.worldGlow.add(ballAir.sx, ballAir.sy, Phaser.Math.Clamp(ballAir.scale * 1.6, 22, 60), trailColor, 0.7);
+          }
+
           // 3D Parabolic Flight Tracer Ribbon
           if (this.trailPoints.length > 1) {
             for (let i = 1; i < this.trailPoints.length; i++) {
@@ -1948,6 +2005,7 @@ export class GolfScene extends ArcadeScene {
                 const frac = i / this.trailPoints.length;
                 g.lineStyle(1.5 + frac * 3.5, trailColor, frac * 0.85);
                 g.lineBetween(a.sx, a.sy, b.sx, b.sy);
+                this.worldGlow.beam(a.sx, a.sy, b.sx, b.sy, 10 + frac * 18, trailColor, frac * 0.35);
               }
             }
           }
@@ -2027,6 +2085,32 @@ export class GolfScene extends ArcadeScene {
       swooshAlpha: 0,
       watchingFlight: true,
     };
+  }
+
+  /** Christmas-tree lights and a star, scaled to the tree. */
+  private trimTree(g: Phaser.GameObjects.Graphics, x: number, y: number, h: number, r: number): void {
+    const topY = y - h * 1.01;
+    const star = Phaser.Math.Clamp(h * 0.022, 1, 5);
+    g.fillStyle(0xfff2c4, 1);
+    g.fillCircle(x, topY, star);
+    this.worldGlow.add(x, topY, star * 8, 0xffdf9e, 0.8);
+    if (h < 26) return;
+    const colors = [0xff4757, 0xffc857, 0x6bb8ff, 0x4fe39a];
+    [
+      { up: 0.25, half: 0.86, n: 5 },
+      { up: 0.48, half: 0.64, n: 4 },
+      { up: 0.7, half: 0.42, n: 3 },
+    ].forEach(({ up, half, n }, row) => {
+      for (let i = 0; i < n; i++) {
+        const t = (i / (n - 1)) * 2 - 1;
+        const bx = x + t * r * half;
+        const by = y - h * up - (1 - t * t) * h * 0.035;
+        const color = colors[(i + row) % colors.length];
+        g.fillStyle(color, 1);
+        g.fillCircle(bx, by, star * 0.75);
+        this.worldGlow.add(bx, by, star * 4.5, color, 0.55 + 0.3 * Math.sin(this.animTime * 2.6 + i * 2.1 + row));
+      }
+    });
   }
 
   private drawFx3D(_state: GolfStateSnapshot): void {

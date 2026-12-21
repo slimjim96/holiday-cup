@@ -47,6 +47,8 @@ interface WindStreak {
 export class SceneryRenderer {
   private stars: Star[] = [];
   private windStreaks: WindStreak[] = [];
+  /** Sun or moon drawn this frame, so the scene can add its halo. */
+  public skyLight: { x: number; y: number; radius: number; color: number } | null = null;
 
   constructor() {
     for (let i = 0; i < 48; i++) {
@@ -81,6 +83,7 @@ export class SceneryRenderer {
     animTime: number,
   ): void {
     g.clear();
+    this.skyLight = null;
 
     switch (scenery) {
       case 'alpine_peaks':
@@ -193,9 +196,7 @@ export class SceneryRenderer {
     glowColor: number,
     cutoutColor: number,
   ): void {
-    // Outer soft halo
-    g.fillStyle(glowColor, 0.18);
-    g.fillCircle(sunX, sunY, radius * 1.28);
+    this.skyLight = { x: sunX, y: sunY, radius: radius * 2.8, color: glowColor };
     // Main disc
     g.fillStyle(topColor, 0.96);
     g.fillCircle(sunX, sunY, radius);
@@ -244,10 +245,13 @@ export class SceneryRenderer {
     const moonX = w * 0.24 - camYaw * 180;
     const moonY = hy * 0.38;
     const moonR = Math.min(w, h) * 0.055;
-    g.fillStyle(0x9ef9ff, 0.18);
-    g.fillCircle(moonX, moonY, moonR * 1.7);
-    g.fillStyle(0xf2fbff, 0.95);
+    this.skyLight = { x: moonX, y: moonY, radius: moonR * 4.2, color: 0x8fdcff };
+    g.fillStyle(0xf2fbff, 1);
     g.fillCircle(moonX, moonY, moonR);
+    g.fillStyle(0xcfe4f2, 0.6);
+    g.fillCircle(moonX - moonR * 0.3, moonY - moonR * 0.2, moonR * 0.2);
+    g.fillCircle(moonX + moonR * 0.34, moonY + moonR * 0.26, moonR * 0.26);
+    g.fillCircle(moonX - moonR * 0.12, moonY + moonR * 0.5, moonR * 0.13);
 
     // Far jagged snow-capped mountain range
     this.drawSnowMountains(g, w, hy, camYaw * 200, 12, 92, 0x182b4d, 0xd8f3ff);

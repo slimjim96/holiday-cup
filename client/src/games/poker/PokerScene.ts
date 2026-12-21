@@ -9,6 +9,7 @@ import type {
 } from '../../types/protocol';
 import { drawArcadeBezel, hexToNum } from '../shared/arcadeHud';
 import { ArcadeScene } from '../shared/ArcadeScene';
+import { ConfettiCannon, GlowPool } from '../shared/arcadeFx';
 
 function rankLabel(rank: number): string {
   switch (rank) {
@@ -48,6 +49,27 @@ interface SeatLayout {
   isLeftSide: boolean;
 }
 
+/** Seconds on the scene clock, so an animation survives the table being rebuilt part-way through. */
+interface TimedMove {
+  at: number;
+  duration: number;
+  apply: (progress: number) => void;
+}
+
+interface ChipFlight {
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+  at: number;
+  color: number;
+  chips: number;
+}
+
+const DEAL_GAP = 0.07;
+const DEAL_TIME = 0.34;
+const BOARD_GAP = 0.16;
+const BOARD_TIME = 0.46;
+const CHIP_TIME = 0.42;
+
 const POKER_HOUSE_QUIPS = [
   'CHIPS NOT REDEEMABLE FOR PTO',
   'BLUFFING COUNTS AS CROSS-FUNCTIONAL ALIGNMENT',
@@ -66,11 +88,20 @@ export class PokerScene extends ArcadeScene {
   private dynamicContainer!: Phaser.GameObjects.Container;
 
   private lastHandNum = 0;
-  private lastCommunityCount = 0;
   private lastPhase = '';
   private lastActiveId: string | null = null;
   private clockOffsetMs = 0;
   private animTime = 0;
+
+  private tableGlow!: GlowPool;
+  private flightGfx!: Phaser.GameObjects.Graphics;
+  private confetti!: ConfettiCannon;
+  private moves: TimedMove[] = [];
+  private chipFlights: ChipFlight[] = [];
+  private dealtAt = -100;
+  private boardDealtAt: number[] = [];
+  private betMovedAt = new Map<string, number>();
+  private lastBets = new Map<string, number>();
 
   constructor() {
     super('PokerScene');
@@ -87,6 +118,9 @@ export class PokerScene extends ArcadeScene {
     this.tableGfx = this.add.graphics().setDepth(1);
     this.pulseGfx = this.add.graphics().setDepth(8);
     this.dynamicContainer = this.add.container(0, 0).setDepth(5);
+    this.tableGlow = new GlowPool(this, 2);
+    this.flightGfx = this.add.graphics().setDepth(9);
+    this.confetti = new ConfettiCannon(this, 12);
 
     this.drawStaticTable();
 
@@ -101,22 +135,7 @@ export class PokerScene extends ArcadeScene {
     this.clockOffsetMs = state.server_now_ms - Date.now();
     if (!this.tableGfx) return;
 
-    let prevCommCount = this.lastCommunityCount;
-    if (state.hand_number !== this.lastHandNum) {
-      this.lastHandNum = state.hand_number;
-      prevCommCount = 0;
-      this.lastCommunityCount = state.community_cards.length;
-      sound.play('card_deal');
-    } else if (state.community_cards.length > this.lastCommunityCount) {
-      this.lastCommunityCount = state.community_cards.length;
-      sound.play('card_deal');
-    }
-
-    if (state.phase === 'showdown' && this.lastPhase !== 'showdown') {
-      sound.play('pot_win');
-      sound.play('crowd_cheer');
-    }
-    this.lastPhase = state.phase;
+    this.scheduleTableAction(state);
 
     if (state.active_player_id === myId && this.lastActiveId !== myId) {
       sound.play('turn_chime');
@@ -124,7 +143,126 @@ export class PokerScene extends ArcadeScene {
     this.lastActiveId = state.active_player_id;
 
     this.drawStaticTable();
-    this.rebuildTableEntities(state, prevCommCount);
+    this.rebuildTableEntities(state);
+  }
+
+  protected onReduceEffects(): void {
+    this.tableGlow.enabled = false;
+  }
+
+  /** Compares the new state with the last one and times the cards and chips that should now move. */
+  private scheduleTableAction(state: PokerStateSnapshot): void {
+    const now = this.animTime;
+    const pot = this.potPosition();
+
+    if (state.hand_number !== this.lastHandNum) {
+      const joinedMidHand = this.lastHandNum === 0 && state.phase !== 'pre_flop';
+      this.lastHandNum = state.hand_number;
+      this.dealtAt = joinedMidHand ? -100 : now;
+      this.boardDealtAt = state.community_cards.map(() => -100);
+      this.betMovedAt.clear();
+      this.lastBets.clear();
+      this.chipFlights = [];
+      sound.play('card_deal');
+    } else if (state.community_cards.length > this.boardDealtAt.length) {
+      const already = this.boardDealtAt.length;
+      for (let i = already; i < state.community_cards.length; i++) {
+        this.boardDealtAt[i] = now + (i - already) * BOARD_GAP;
+      }
+      sound.play('card_deal');
+    }
+
+    for (const seat of state.seats) {
+      const before = this.lastBets.get(seat.player_id) ?? 0;
+      this.lastBets.set(seat.player_id, seat.current_bet);
+      if (seat.current_bet > before) {
+        this.betMovedAt.set(seat.player_id, now);
+      } else if (seat.current_bet < before) {
+        // Street over: sweep this bet into the pot
+        const { betX, betY } = this.computeSeatPosition(state, seat.seat_index);
+        this.chipFlights.push({
+          from: { x: betX - 24, y: betY },
+          to: pot,
+          at: now,
+          color: hexToNum(seat.player_color),
+          chips: 4,
+        });
+      }
+    }
+
+    if (state.phase === 'showdown' && this.lastPhase !== 'showdown') {
+      sound.play('pot_win');
+      sound.play('crowd_cheer');
+      const { gold, primary, secondary, green } = getTheme(this.themeId).phaser;
+      for (const winner of state.winners) {
+        const seat = state.seats.find((s) => s.player_id === winner.player_id);
+        if (!seat) continue;
+        const { x, y } = this.computeSeatPosition(state, seat.seat_index);
+        for (let i = 0; i < 6; i++) {
+          this.chipFlights.push({
+            from: pot,
+            to: { x: x + (i - 2.5) * 13, y: y - 6 },
+            at: now + 0.55 + i * 0.09,
+            color: i % 2 === 0 ? gold : hexToNum(seat.player_color),
+            chips: 5,
+          });
+        }
+        if (seat.player_id === this.myId) {
+          this.confetti.celebrate(this.viewW, this.viewH, [gold, primary, secondary, green], 90);
+        }
+      }
+    }
+    this.lastPhase = state.phase;
+  }
+
+  private potPosition(): { x: number; y: number } {
+    return { x: this.viewW * 0.5 - 78, y: this.viewH * 0.485 - 68 };
+  }
+
+  /** Where the dealer's deck sits; cards fly out from here. */
+  private deckPosition(): { x: number; y: number } {
+    return { x: this.viewW * 0.5 + 178, y: this.viewH * 0.485 - 68 };
+  }
+
+  private runMoves(): void {
+    this.moves = this.moves.filter((move) => {
+      const t = Phaser.Math.Clamp((this.animTime - move.at) / move.duration, 0, 1);
+      move.apply(t);
+      return t < 1;
+    });
+
+    const g = this.flightGfx;
+    g.clear();
+    this.chipFlights = this.chipFlights.filter((f) => this.animTime < f.at + CHIP_TIME);
+    for (const f of this.chipFlights) {
+      if (this.animTime < f.at) continue;
+      const t = Phaser.Math.Easing.Cubic.InOut((this.animTime - f.at) / CHIP_TIME);
+      const x = Phaser.Math.Linear(f.from.x, f.to.x, t);
+      const y = Phaser.Math.Linear(f.from.y, f.to.y, t) - Math.sin(t * Math.PI) * 34;
+      this.drawChipStack(g, x, y, f.color, 0xffffff, f.chips);
+    }
+  }
+
+  /** Lounge lighting: a warm lamp over the felt, neon spill from the rail, and a halo on key seats. */
+  private lightTable(state: PokerStateSnapshot): void {
+    const pal = getTheme(this.themeId).phaser;
+    const cx = this.viewW * 0.5;
+    const cy = this.viewH * 0.485;
+    const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 3.2);
+    this.tableGlow.begin();
+    this.tableGlow.add(cx, cy, 760, pal.primary, 0.16, 0.56);
+    this.tableGlow.add(cx, cy - 16, 430, 0xffe8c2, 0.24, 0.46);
+    this.tableGlow.add(cx, cy - 212, 460, pal.primary, 0.5, 0.085);
+    this.tableGlow.add(cx, cy + 200, 460, pal.primary, 0.45, 0.085);
+    for (const side of [-1, 1]) this.tableGlow.add(cx + side * 432, cy - 6, 92, pal.primary, 0.4, 2.2);
+    const winners = new Set(state.winners.map((w) => w.player_id));
+    for (const seat of state.seats) {
+      const won = winners.has(seat.player_id);
+      if (!won && !seat.is_active) continue;
+      const { x, y } = this.computeSeatPosition(state, seat.seat_index);
+      this.tableGlow.add(x, y, won ? 210 : 150, pal.gold, won ? 0.5 + pulse * 0.25 : 0.24 + pulse * 0.12, 0.62);
+    }
+    this.tableGlow.end();
   }
 
   public update(_time: number, deltaMs: number): void {
@@ -133,6 +271,9 @@ export class PokerScene extends ArcadeScene {
     if (!state || !this.pulseGfx) return;
 
     const pal = getTheme(this.themeId).phaser;
+    this.runMoves();
+    this.lightTable(state);
+    this.confetti.update(Math.min(deltaMs / 1000, 0.05));
     this.pulseGfx.clear();
 
     // Pulsing neon aura + live draining turn-timer bar on active seat
@@ -175,10 +316,6 @@ export class PokerScene extends ArcadeScene {
     // Deep velvet casino lounge floor
     g.fillStyle(pal.bgDeep, 1);
     g.fillRect(0, 0, w, h);
-
-    // Soft overhead ambient lounge glow behind table
-    g.fillStyle(pal.primary, 0.05);
-    g.fillEllipse(cx, cy, 1080, 560);
 
     // Subtle geometric lounge grid
     g.lineStyle(1, pal.primary, 0.065);
@@ -263,8 +400,8 @@ export class PokerScene extends ArcadeScene {
     return { x, y, betX, betY, isBottomHero, isTopHalf, isLeftSide };
   }
 
-  private rebuildTableEntities(state: PokerStateSnapshot, prevCommCount = 0): void {
-    this.tweens.killAll();
+  private rebuildTableEntities(state: PokerStateSnapshot): void {
+    this.moves = [];
     this.dynamicContainer.removeAll(true);
     const pal = getTheme(this.themeId).phaser;
 
@@ -291,7 +428,14 @@ export class PokerScene extends ArcadeScene {
     this.dynamicContainer.add(watermark);
 
     // 2. Central Pot Chip Stack & Beveled Pot Pill
-    this.drawChipStack(g, cx - 78, cy - 68, pal.gold, pal.secondary, 5);
+    // Dealer's deck, and a pot stack that grows with the pot
+    const deck = this.deckPosition();
+    for (let i = 0; i < 4; i++) {
+      this.drawCardBack(g, deck.x + i * 1.5, deck.y - i * 1.5, 34, 48, pal.secondary, pal.primary);
+    }
+    const pot = this.potPosition();
+    const potChips = Phaser.Math.Clamp(2 + Math.floor(Math.log2(1 + state.pot / 25)), 2, 9);
+    this.drawChipStack(g, pot.x, pot.y, pal.gold, pal.secondary, potChips);
     drawArcadeBezel(g, cx - 60, cy - 83, 156, 30, pal.gold, pal, 15, false);
     const potText = this.add
       .text(cx + 18, cy - 68, `POT  $${state.pot}`, {
@@ -314,25 +458,7 @@ export class PokerScene extends ArcadeScene {
       const cardX = startX + i * (cardW + gap);
       const card = state.community_cards[i];
       if (card) {
-        if (i >= prevCommCount) {
-          // Animated newly dealt community card sliding smoothly from deck!
-          const cardCont = this.add.container(cardX, boardY - 34).setAlpha(0.2).setScale(0.86);
-          const cg = this.add.graphics();
-          cardCont.add(cg);
-          this.drawPlayingCardInto(cardCont, cg, 0, 0, cardW, cardH, card, pal.primary);
-          this.dynamicContainer.add(cardCont);
-          this.tweens.add({
-            targets: cardCont,
-            y: boardY,
-            alpha: 1,
-            scale: 1,
-            duration: 210,
-            delay: (i - prevCommCount) * 75,
-            ease: 'Back.easeOut',
-          });
-        } else {
-          this.drawPlayingCard(g, cardX, boardY, cardW, cardH, card, pal.primary);
-        }
+        this.placeCard(cardX, boardY, cardW, cardH, card, pal.primary, this.boardDealtAt[i] ?? -100, BOARD_TIME);
       } else {
         g.fillStyle(0x041a14, 0.35);
         g.fillRoundedRect(cardX - cardW / 2, boardY - cardH / 2, cardW, cardH, 8);
@@ -489,10 +615,7 @@ export class PokerScene extends ArcadeScene {
 
     // Street Bet Chip Stack pushed smoothly onto felt from seat
     if (seat.current_bet > 0) {
-      const chipCont = this.add.container(
-        Phaser.Math.Linear(pos.x, pos.betX, 0.72),
-        Phaser.Math.Linear(pos.y, pos.betY, 0.72),
-      );
+      const chipCont = this.add.container(pos.betX, pos.betY);
       const cg = this.add.graphics();
       chipCont.add(cg);
       this.drawChipStack(cg, -24, 0, colNum, 0xffffff, Math.min(6, Math.max(2, Math.ceil(seat.current_bet / 40))));
@@ -508,18 +631,22 @@ export class PokerScene extends ArcadeScene {
         .setOrigin(0, 0.5);
       chipCont.add(betTxt);
       this.dynamicContainer.add(chipCont);
-      this.tweens.add({
-        targets: chipCont,
-        x: pos.betX,
-        y: pos.betY,
-        duration: 160,
-        ease: 'Quad.easeOut',
+      this.moves.push({
+        at: this.betMovedAt.get(seat.player_id) ?? -100,
+        duration: 0.28,
+        apply: (t) => {
+          const k = Phaser.Math.Easing.Cubic.Out(t);
+          chipCont.setPosition(Phaser.Math.Linear(pos.x, pos.betX, k), Phaser.Math.Linear(pos.y, pos.betY, k));
+        },
       });
     }
 
     // Hole Cards — Smart Seat-Relative Placement (Zero Edge Clipping & Zero Plate Overlap!)
     if (!seat.busted && !seat.folded) {
       const winLift = isWinner ? -7 : 0;
+      const n = state.seats.length;
+      const order = (seat.seat_index - state.seats.findIndex((x) => x.is_dealer) - 1 + n * 2) % n;
+      const arrival = (cardIdx: number) => this.dealtAt + (cardIdx * n + order) * DEAL_GAP;
       if (pos.isBottomHero && seat.hole_cards) {
         const cw = 64;
         const ch = 90;
@@ -530,8 +657,9 @@ export class PokerScene extends ArcadeScene {
           g.fillStyle(pal.gold, 0.2);
           g.fillRoundedRect(pos.x - 74, cardY - ch / 2 - 6, 148, ch + 12, 12);
         }
-        this.drawPlayingCard(g, pos.x - 36, cardY, cw, ch, seat.hole_cards[0], borderCol);
-        this.drawPlayingCard(g, pos.x + 36, cardY, cw, ch, seat.hole_cards[1], borderCol);
+        seat.hole_cards.forEach((card, i) =>
+          this.placeCard(pos.x + (i === 0 ? -36 : 36), cardY, cw, ch, card, borderCol, arrival(i), DEAL_TIME + 0.12),
+        );
 
         // Place hand-strength pill cleanly to the RIGHT of hero's cards (zero collision with bets!)
         if (state.my_best_hand) {
@@ -546,6 +674,12 @@ export class PokerScene extends ArcadeScene {
             })
             .setOrigin(0, 0.5);
           this.dynamicContainer.add(handPill);
+          // Don't name the hand before its cards have turned over
+          this.moves.push({
+            at: arrival(1) + DEAL_TIME,
+            duration: 0.2,
+            apply: (t) => handPill.setAlpha(t),
+          });
         }
       } else {
         const cw = 38;
@@ -563,8 +697,9 @@ export class PokerScene extends ArcadeScene {
             g.fillStyle(pal.gold, 0.22);
             g.fillRoundedRect(pos.x - 45, cardY - ch / 2 - 5, 90, ch + 10, 9);
           }
-          this.drawPlayingCard(g, pos.x - 21, cardY, cw, ch, seat.hole_cards[0], borderCol);
-          this.drawPlayingCard(g, pos.x + 21, cardY, cw, ch, seat.hole_cards[1], borderCol);
+          seat.hole_cards.forEach((card, i) =>
+            this.placeCard(pos.x + (i === 0 ? -21 : 21), cardY, cw, ch, card, borderCol, arrival(i), DEAL_TIME),
+          );
           if (seat.hand_label) {
             const labelY = pos.isTopHalf ? cardY + ch / 2 + 12 : cardY - ch / 2 - 12;
             const hl = this.add
@@ -580,23 +715,58 @@ export class PokerScene extends ArcadeScene {
             this.dynamicContainer.add(hl);
           }
         } else {
-          this.drawCardBack(g, pos.x - 19, cardY, cw, ch, pal.secondary, pal.primary);
-          this.drawCardBack(g, pos.x + 19, cardY, cw, ch, pal.secondary, pal.primary);
+          for (const i of [0, 1]) {
+            this.placeCard(pos.x + (i === 0 ? -19 : 19), cardY, cw, ch, null, pal.primary, arrival(i), DEAL_TIME);
+          }
         }
       }
     }
   }
 
-  private drawPlayingCard(
-    g: Phaser.GameObjects.Graphics,
-    cx: number,
-    cy: number,
+  /**
+   * Puts a card on the table, sliding it in from the deck if it was dealt a moment ago.
+   * Pass `null` for a card that stays face down; anything else turns over as it lands.
+   */
+  private placeCard(
+    x: number,
+    y: number,
     w: number,
     h: number,
-    card: Card,
+    card: Card | null,
     borderColor: number,
+    dealtAt: number,
+    duration: number,
   ): void {
-    this.drawPlayingCardInto(this.dynamicContainer, g, cx, cy, w, h, card, borderColor);
+    const pal = getTheme(this.themeId).phaser;
+    const holder = this.add.container(x, y);
+    this.dynamicContainer.add(holder);
+    const back = this.add.graphics();
+    this.drawCardBack(back, 0, 0, w, h, pal.secondary, pal.primary);
+    const face = this.add.container(0, 0);
+    if (card) {
+      const faceGfx = this.add.graphics();
+      face.add(faceGfx);
+      this.drawPlayingCardInto(face, faceGfx, 0, 0, w, h, card, borderColor);
+    }
+    holder.add([back, face]);
+
+    const deck = this.deckPosition();
+    this.moves.push({
+      at: dealtAt,
+      duration,
+      apply: (t) => {
+        const slide = Phaser.Math.Easing.Cubic.Out(Math.min(1, t / 0.7));
+        const turn = card ? Phaser.Math.Clamp((t - 0.45) / 0.55, 0, 1) : 0;
+        const faceUp = card !== null && turn >= 0.5;
+        holder
+          .setVisible(this.animTime >= dealtAt)
+          .setPosition(Phaser.Math.Linear(deck.x, x, slide), Phaser.Math.Linear(deck.y, y, slide))
+          .setRotation((1 - slide) * -0.9)
+          .setScale(Math.max(0.03, Math.abs(Math.cos(turn * Math.PI))), 1);
+        back.setVisible(!faceUp);
+        face.setVisible(faceUp);
+      },
+    });
   }
 
   private drawPlayingCardInto(

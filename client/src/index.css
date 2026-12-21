@@ -75,6 +75,56 @@ body,
   mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.04) 0%, rgba(0, 0, 0, 0.38) 100%);
 }
 
+.seasonal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.string-lights {
+  position: absolute;
+  top: 61px;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.string-bulb {
+  animation: bulbTwinkle 3.5s ease-in-out infinite;
+}
+
+@keyframes bulbTwinkle {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (max-width: 720px) {
+  .string-lights {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .confetti-bit {
+    display: none;
+  }
+}
+
 .font-arcade {
   font-family: 'Press Start 2P', monospace;
   letter-spacing: 0.04em;
@@ -465,6 +515,7 @@ body,
 }
 
 .theme-chip-label {
+  font-size: 11.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -481,6 +532,13 @@ body,
   margin: 0 auto;
   padding: 22px 20px 40px;
   flex: 1;
+}
+
+/* Room for the string lights hanging under the header */
+@media (min-width: 721px) {
+  [data-motif='holiday_lights'] main.page-container {
+    padding-top: 46px;
+  }
 }
 
 .hero-banner {
@@ -1192,9 +1250,8 @@ body,
 
 .poker-showdown-bar {
   position: absolute;
-  bottom: 22px;
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: 34px;
+  right: 7%;
   z-index: 24;
   display: flex;
   align-items: center;
@@ -1206,6 +1263,17 @@ body,
   box-shadow:
     0 14px 38px rgba(0, 0, 0, 0.65),
     0 0 22px color-mix(in srgb, var(--accent-gold) 24%, transparent);
+}
+
+@media (max-width: 1000px) {
+  .poker-showdown-bar {
+    right: auto;
+    left: 50%;
+    bottom: 14px;
+    width: max-content;
+    max-width: 92%;
+    transform: translateX(-50%);
+  }
 }
 
 /* ============================================================================
@@ -1411,6 +1479,12 @@ body,
   flex-direction: column;
 }
 
+.party-stage > .page-container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
 .party-letter-pill {
   width: 38px;
   height: 38px;
@@ -1426,9 +1500,15 @@ body,
 
 .scatter-layout {
   display: grid;
-  grid-template-columns: 270px minmax(0, 1fr);
+  grid-template-columns: 300px minmax(0, 1fr);
   gap: 20px;
-  align-items: start;
+  flex: 1;
+  max-height: 860px;
+}
+
+.scatter-layout > .arcade-panel {
+  display: flex;
+  flex-direction: column;
 }
 
 @media (max-width: 860px) {
@@ -1437,22 +1517,22 @@ body,
   }
 }
 
-.scatter-wheel-panel {
+/* Outranks the generic panel rule above so the wheel sits mid-panel */
+.scatter-layout > .scatter-wheel-panel {
   text-align: center;
-  display: flex;
-  flex-direction: column;
   align-items: center;
+  justify-content: center;
 }
 
 .scatter-letter-wheel {
-  width: 132px;
-  height: 132px;
-  margin-top: 10px;
+  width: 208px;
+  height: 208px;
+  margin: 14px 0;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 52px;
+  font-size: 84px;
   color: var(--accent-gold);
   background:
     radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent-primary) 26%, #141c38), #070b1a);
@@ -1478,12 +1558,28 @@ body,
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 14px;
+  flex: 1;
 }
 
 .scatter-input-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.scatter-input-row:focus-within {
+  border-color: color-mix(in srgb, var(--accent-gold) 60%, transparent);
+}
+
+.scatter-input-row .input {
+  padding: 14px 16px;
+  font-size: 18px;
+  font-weight: 600;
 }
 
 .scatter-cat-header {
@@ -1589,9 +1685,20 @@ body,
 /* Apples to Arcade */
 .apples-stage-layout {
   display: grid;
-  grid-template-columns: 290px minmax(0, 1fr);
+  grid-template-columns: 330px minmax(0, 1fr);
   gap: 20px;
-  align-items: start;
+  flex: 1;
+  max-height: 860px;
+}
+
+.apples-green-col,
+.apples-stage-layout > .arcade-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.apples-green-col .apples-green-card {
+  flex: 1;
 }
 
 @media (max-width: 880px) {
@@ -1626,7 +1733,8 @@ body,
 }
 
 .apples-green-title {
-  font-size: 23px;
+  margin-top: auto;
+  font-size: 32px;
   font-weight: 900;
   line-height: 1.2;
   color: #ffffff;
@@ -1634,7 +1742,8 @@ body,
 }
 
 .apples-green-sub {
-  font-size: 13px;
+  margin-bottom: auto;
+  font-size: 16px;
   color: #c9f7e0;
   line-height: 1.5;
 }
@@ -1650,11 +1759,15 @@ body,
 
 .apples-cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-auto-rows: minmax(174px, 340px);
+  gap: 14px;
+  flex: 1;
+  align-content: center;
 }
 
 .apples-red-card {
+  font-family: inherit;
   text-align: left;
   padding: 15px 14px;
   min-height: 174px;
@@ -1699,14 +1812,15 @@ body,
 }
 
 .apples-red-title {
-  font-size: 15px;
+  margin-top: 6px;
+  font-size: 19px;
   font-weight: 800;
   line-height: 1.28;
   color: #ffffff;
 }
 
 .apples-red-flavor {
-  font-size: 12px;
+  font-size: 14px;
   color: #ffdbe4;
   line-height: 1.42;
   opacity: 0.9;
@@ -1723,8 +1837,11 @@ body,
 
 .apples-wait-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-auto-rows: minmax(140px, 300px);
+  gap: 14px;
+  flex: 1;
+  align-content: center;
 }
 
 .apples-facedown-card {

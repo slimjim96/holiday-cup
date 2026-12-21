@@ -9,6 +9,7 @@ import { LobbyView } from './components/LobbyView';
 import { PokerHud } from './components/PokerHud';
 import { RacingHud } from './components/RacingHud';
 import { ScattergoriesView } from './components/ScattergoriesView';
+import { SeasonalBackdrop } from './components/SeasonalBackdrop';
 import { sound, type BgmTrack } from './services/sound';
 import { wsClient } from './services/wsClient';
 import { applyThemeToDocument, getSeasonalDefaultTheme, getTheme } from './themes/themes';
@@ -137,8 +138,12 @@ export function App() {
   };
 
   return (
-    <div className={`app-shell ${crtEnabled ? 'crt-enabled' : ''}`}>
+    <div className={`app-shell ${crtEnabled ? 'crt-enabled' : ''}`} data-motif={getTheme(activeTheme).phaser.motif}>
       <div className="retro-grid-bg" />
+      {/* The canvas games cover the page and bring their own weather */}
+      {!(room?.golf || room?.bowling || room?.racing || room?.poker) && (
+        <SeasonalBackdrop themeId={activeTheme} />
+      )}
 
       <HeaderBar
         room={room}

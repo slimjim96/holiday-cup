@@ -10,6 +10,7 @@ import type {
 } from '../../types/protocol';
 import { blendColor, drawArcadeBezel, hexToNum } from '../shared/arcadeHud';
 import { ArcadeScene } from '../shared/ArcadeScene';
+import { ConfettiCannon, GlowPool, RoadWeather } from '../shared/arcadeFx';
 
 export interface RacingTelemetryPayload {
   progress: number;
@@ -65,6 +66,11 @@ export class RacingScene extends ArcadeScene {
   private roadGfx!: Phaser.GameObjects.Graphics;
   private carGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
+  private roadGlow!: GlowPool;
+  private carGlow!: GlowPool;
+  private weather!: RoadWeather;
+  private confetti!: ConfettiCannon;
+  private celebrated = false;
 
   // Text HUD
   private speedText!: Phaser.GameObjects.Text;
@@ -160,6 +166,10 @@ export class RacingScene extends ArcadeScene {
     this.roadGfx = this.add.graphics().setDepth(2);
     this.carGfx = this.add.graphics().setDepth(5);
     this.hudGfx = this.add.graphics().setDepth(20);
+    this.roadGlow = new GlowPool(this, 3);
+    this.carGlow = new GlowPool(this, 6);
+    this.weather = new RoadWeather(this, 8);
+    this.confetti = new ConfettiCannon(this, 26);
 
     this.speedText = this.add
       .text(0, 0, '0', {
@@ -268,6 +278,12 @@ export class RacingScene extends ArcadeScene {
     if (this.latestState) {
       this.syncState(this.latestState);
     }
+  }
+
+  protected onReduceEffects(): void {
+    this.roadGlow.enabled = false;
+    this.carGlow.enabled = false;
+    this.weather.enabled = false;
   }
 
   private layoutHud(): void {
@@ -404,6 +420,15 @@ export class RacingScene extends ArcadeScene {
       if (p.age >= p.maxAge) this.fxParticles.splice(i, 1);
     }
 
+    if (myRacer?.finished && !this.celebrated) {
+      this.celebrated = true;
+      const pal = getTheme(this.themeId).phaser;
+      this.confetti.celebrate(this.viewW, this.viewH, [pal.primary, pal.secondary, pal.gold, pal.green]);
+    }
+    this.confetti.update(dt);
+
+    this.roadGlow.begin();
+    this.carGlow.begin();
     // Render full Pole Position pseudo-3D frame!
     this.renderPolePositionFrame(
       state,
@@ -414,6 +439,16 @@ export class RacingScene extends ArcadeScene {
       camSpinning,
       camCarColor,
       camRacerId,
+    );
+    this.roadGlow.end();
+    this.carGlow.end();
+    this.weather.update(
+      dt,
+      getTheme(this.themeId).phaser.motif,
+      camSpeed / MAX_NORMAL_SPEED,
+      curSeg.curve * (camSpeed / MAX_NORMAL_SPEED),
+      this.viewW,
+      this.viewH * 0.44,
     );
   }
 
@@ -836,7 +871,7 @@ export class RacingScene extends ArcadeScene {
       if (posMod(far.segIndex, 600) === 0 || (far.worldLapZ >= 0 && far.worldLapZ < SEG_LEN)) {
         this.drawStartGantry(rg, far.screenX, drawFarY, far.roadW, pal);
       } else if (posMod(far.segIndex, 16) === 8) {
-        this.drawHighwayLampPair(rg, far.screenX, drawFarY, far.roadW, pal.primary);
+        this.drawHighwayLampPair(rg, far.screenX, drawFarY, far.roadW, pal, far.segIndex);
       } else if (posMod(far.segIndex, 7) === 0) {
         const side = posMod(far.segIndex, 14) === 0 ? -1 : 1;
         const propX = far.screenX + side * far.roadW * 1.48;
@@ -863,6 +898,9 @@ export class RacingScene extends ArcadeScene {
         for (const drawFn of bucket) drawFn();
       }
     }
+
+    // Headlight pool on the asphalt ahead of the car
+    this.roadGlow.add(w * 0.5 + shakeX, h - 176, 250, 0xfff1cf, 0.26, 0.42);
 
     // 4. Foreground Chase-Cam Player Car + Turbo Speed Lines
     this.drawPlayerCar(w, h, camCarColor, camSpeed, camBoosting, camSpinning, shakeX, shakeY);
@@ -896,13 +934,8 @@ export class RacingScene extends ArcadeScene {
     alpha = 1,
   ): void {
     g.fillStyle(color, alpha);
-    g.beginPath();
-    g.moveTo(x1 - w1, y1);
-    g.lineTo(x1 + w1, y1);
-    g.lineTo(x2 + w2, y2);
-    g.lineTo(x2 - w2, y2);
-    g.closePath();
-    g.fillPath();
+    g.fillTriangle(x1 - w1, y1, x1 + w1, y1, x2 + w2, y2);
+    g.fillTriangle(x1 - w1, y1, x2 + w2, y2, x2 - w2, y2);
   }
 
   private drawRacingSky(w: number, h: number, hy: number): void {
@@ -928,13 +961,42 @@ export class RacingScene extends ArcadeScene {
     const sunX = w * 0.5 - ((this.skyOffset * 140) % (w * 0.8));
     const sunR = Math.min(w, h) * 0.11;
     const sunY = hy - sunR * 0.25;
-    g.fillStyle(pal.gold, 0.16);
-    g.fillCircle(sunX, sunY, sunR * 1.38);
+    for (let i = 0; i < 46; i++) {
+      const s = ((i + 1) * 2654435761) >>> 0;
+      const starX = (((s & 0xffff) / 65535) * w - this.skyOffset * 60 + w * 40) % w;
+      const starY = ((s >>> 16) / 65535) * hy * 0.62;
+      g.fillStyle(0xffffff, (0.25 + 0.5 * Math.abs(Math.sin(this.animTime * 1.3 + i))) * (1 - starY / (hy * 0.7)));
+      g.fillCircle(starX, starY, i % 6 === 0 ? 1.7 : 1);
+    }
+    // Low sun: soft halo in the sky and a long reflection down the road
+    this.roadGlow.add(sunX, sunY, sunR * 3.4, pal.horizonGlow, 0.5);
+    this.roadGlow.add(w * 0.5 + (sunX - w * 0.5) * 0.6, hy + h * 0.13, h * 0.2, pal.horizonGlow, 0.24, 1.3);
     g.fillStyle(pal.gold, 0.94);
     g.fillCircle(sunX, sunY, sunR);
     g.fillStyle(stops[2].col, 0.82);
     for (let i = 0; i < 4; i++) {
       g.fillRect(sunX - sunR - 2, sunY + sunR * (0.14 + i * 0.18), sunR * 2 + 4, 2 + i * 1.4);
+    }
+
+    // Far range, hazier and slower, with snow on the peaks in the cold themes
+    const snowy = pal.motif === 'holiday_lights' || pal.motif === 'snowflakes';
+    const farStep = (w + 260) / 9;
+    const farShift = ((this.skyOffset * 150) % farStep + farStep) % farStep;
+    const farBase = Math.floor((this.skyOffset * 150) / farStep);
+    const farCol = blendColor(pal.mountainColor, pal.skyStops[2], 0.5);
+    for (let i = -1; i <= 10; i++) {
+      const idx = i + farBase;
+      const px = i * farStep - farShift;
+      const peak = 62 + Math.abs(Math.sin(idx * 2.17)) * 64;
+      const half = farStep * (0.72 + 0.3 * Math.abs(Math.cos(idx * 1.31)));
+      g.fillStyle(farCol, 1);
+      g.fillTriangle(px - half, hy + 2, px + half, hy + 2, px, hy - peak);
+      if (!snowy) continue;
+      g.fillStyle(blendColor(0xf6f4ff, pal.skyStops[3], 0.28), 0.95);
+      g.fillTriangle(px - half * 0.34, hy - peak * 0.66, px + half * 0.34, hy - peak * 0.66, px, hy - peak);
+      g.fillStyle(farCol, 1);
+      g.fillTriangle(px - half * 0.2, hy - peak * 0.655, px + half * 0.02, hy - peak * 0.655, px - half * 0.09, hy - peak * 0.78);
+      g.fillTriangle(px + half * 0.04, hy - peak * 0.655, px + half * 0.24, hy - peak * 0.655, px + half * 0.13, hy - peak * 0.75);
     }
 
     // Scrolling parallax mountain silhouettes
@@ -968,26 +1030,60 @@ export class RacingScene extends ArcadeScene {
     cx: number,
     y: number,
     roadW: number,
-    glowColor: number,
+    pal: PhaserThemePalette,
+    segIndex: number,
   ): void {
-    const poleH = roadW * 0.58;
-    if (poleH < 12) return;
-    const postW = Math.max(1.5, roadW * 0.032);
+    const poleH = roadW * 0.62;
+    if (poleH < 5) return;
+    const festive = pal.motif === 'holiday_lights';
+    const postW = Math.max(1.5, roadW * 0.036);
+    const headY = y - poleH * 0.95;
+    const lampCol = festive ? 0xffdf9e : pal.primary;
     for (const side of [-1, 1]) {
       const px = cx + side * roadW * 1.24;
-      const armX = cx + side * roadW * 0.96;
-      g.fillStyle(0x475569, 0.9);
+      const armX = cx + side * roadW * 1.02;
+      g.fillStyle(festive ? 0xf6f1ea : 0x475569, 1);
       g.fillRect(px - postW / 2, y - poleH, postW, poleH);
-      g.lineStyle(Math.max(1.5, postW * 0.8), 0x94a3b8, 0.9);
-      g.lineBetween(px, y - poleH, armX, y - poleH * 0.96);
-      // Glowing lamp head & subtle road edge light pool
-      const lampR = Math.max(2, roadW * 0.045);
-      g.fillStyle(glowColor, 0.22);
-      g.fillCircle(armX, y - poleH * 0.94, lampR * 2.6);
-      g.fillStyle(0xf8fbff, 0.95);
-      g.fillCircle(armX, y - poleH * 0.94, lampR * 0.9);
-      g.fillStyle(glowColor, 0.08);
-      g.fillEllipse(armX, y, roadW * 0.34, Math.max(3, roadW * 0.06));
+      if (festive && poleH > 40) {
+        // Candy-cane stripes
+        g.fillStyle(0xe0283c, 1);
+        const stripe = poleH / 9;
+        for (let i = 0; i < 9; i += 2) {
+          const sy = y - poleH + i * stripe;
+          g.fillTriangle(px - postW / 2, sy + stripe * 0.5, px + postW / 2, sy, px + postW / 2, sy + stripe);
+          g.fillTriangle(px - postW / 2, sy + stripe * 0.5, px + postW / 2, sy + stripe, px - postW / 2, sy + stripe * 1.5);
+        }
+      }
+      g.lineStyle(Math.max(1.2, postW * 0.8), festive ? 0xf6f1ea : 0x94a3b8, 1);
+      g.lineBetween(px, y - poleH, armX, headY);
+      g.fillStyle(0xfffaf0, 1);
+      g.fillCircle(armX, headY, Math.max(1.2, roadW * 0.034));
+      // Far lamps bloom; close ones settle down so they never wash out the frame
+      const near = Phaser.Math.Clamp(roadW / 500, 0, 1);
+      this.roadGlow.add(armX, headY, Phaser.Math.Clamp(roadW * 0.26, 7, 78), lampCol, 0.8 - near * 0.35);
+      this.roadGlow.add(armX - side * roadW * 0.2, y, Math.min(roadW * 0.6, 260), lampCol, 0.24 - near * 0.12, 0.2);
+    }
+
+    // Bulbs strung across the road, on every other lamp pair
+    if (!festive || roadW < 26 || Math.abs(Math.round(segIndex / 16)) % 2 === 1) return;
+    const bulbs = [0xff4757, 0xffc857, 0x4fe39a, 0x6bb8ff];
+    const span = roadW * 2.04;
+    const sag = poleH * 0.2;
+    const at = (t: number) => ({ x: cx - span / 2 + span * t, y: headY + sag * 4 * t * (1 - t) });
+    g.lineStyle(Math.max(1, roadW * 0.006), 0x141022, 0.9);
+    for (let i = 0; i < 12; i++) {
+      const p = at(i / 12);
+      const q = at((i + 1) / 12);
+      g.lineBetween(p.x, p.y, q.x, q.y);
+    }
+    for (let i = 0; i < 11; i++) {
+      const p = at((i + 1) / 12);
+      const r = Phaser.Math.Clamp(roadW * 0.018, 1.2, 9);
+      const col = bulbs[i % bulbs.length];
+      const twinkle = 0.7 + 0.3 * Math.sin(this.animTime * 4 + i * 1.9);
+      g.fillStyle(col, 1);
+      g.fillCircle(p.x, p.y + r, r);
+      this.roadGlow.add(p.x, p.y + r, r * 6, col, 0.75 * twinkle);
     }
   }
 
@@ -1009,6 +1105,17 @@ export class RacingScene extends ArcadeScene {
     g.fillRect(cx - roadW * 1.18, y - archH, roadW * 2.36, barH);
     g.lineStyle(2, pal.primary, 0.95);
     g.strokeRect(cx - roadW * 1.18, y - archH, roadW * 2.36, barH);
+    this.roadGlow.beam(cx - roadW * 1.18, y - archH + barH, cx + roadW * 1.18, y - archH + barH, barH * 1.6, pal.primary, 0.5);
+    const sq = barH / 3;
+    if (sq < 3) return;
+    // Checkered banner face
+    for (let i = 0; i < Math.floor((roadW * 2.36) / sq); i++) {
+      for (let row = 0; row < 3; row++) {
+        if ((i + row) % 2 === 0) continue;
+        g.fillStyle(0xffffff, 0.9);
+        g.fillRect(cx - roadW * 1.18 + i * sq, y - archH + row * sq, sq, sq);
+      }
+    }
   }
 
   private drawRoadsideTree(
@@ -1032,6 +1139,21 @@ export class RacingScene extends ArcadeScene {
     g.fillTriangle(x, y - size * 0.65, x + size * 0.42, y - size * 0.65, x, y - size * 1.52);
     g.fillStyle(pal.golfTreeTip, 1);
     g.fillTriangle(x - size * 0.42, y - size * 0.65, x, y - size * 0.65, x, y - size * 1.52);
+    if (pal.motif !== 'holiday_lights' || size < 12) return;
+    // Trimmed tree: a star on top and coloured lights along the branches
+    g.fillStyle(0xfff2c4, 1);
+    g.fillCircle(x, y - size * 1.54, size * 0.06);
+    this.roadGlow.add(x, y - size * 1.54, size * 0.4, 0xffdf9e, 0.8);
+    const bulbs = [0xff4757, 0xffc857, 0x6bb8ff];
+    for (let i = 0; i < 7; i++) {
+      const upper = i >= 4;
+      const spread = upper ? 0.3 : 0.44;
+      const bx = x + ((upper ? i - 5 : i - 1.5) / (upper ? 1 : 1.5)) * size * spread;
+      const by = y - size * (upper ? 0.72 : 0.38);
+      g.fillStyle(bulbs[i % 3], 1);
+      g.fillCircle(bx, by, size * 0.035);
+      this.roadGlow.add(bx, by, size * 0.2, bulbs[i % 3], 0.55 + 0.3 * Math.sin(this.animTime * 3 + i * 2 + x * 0.01));
+    }
   }
 
   private drawBillboard(
@@ -1054,6 +1176,7 @@ export class RacingScene extends ArcadeScene {
     g.fillRoundedRect(x - bw * 0.5, boardY, bw, bh, 4);
     g.lineStyle(2, pal.secondary, 0.95);
     g.strokeRoundedRect(x - bw * 0.5, boardY, bw, bh, 4);
+    this.roadGlow.add(x, boardY + bh * 0.5, bw * 0.95, pal.secondary, 0.26, 0.6);
 
     if (size >= 34 && labelIdx < 6) {
       if (labelIdx >= this.billboardLabels.length) {
@@ -1072,11 +1195,12 @@ export class RacingScene extends ArcadeScene {
       const lbl = this.billboardLabels[labelIdx];
       const fontPx = Phaser.Math.Clamp(Math.round(bh * 0.25), 8, 13);
       lbl
-        .setText(slogan.slice(0, 22))
+        .setText(slogan)
         .setFontSize(fontPx)
         .setColor(pal.goldCss)
         .setPosition(x, boardY + bh * 0.5)
         .setVisible(true);
+      lbl.setScale(Math.min(1, (bw * 0.9) / lbl.width));
       return labelIdx + 1;
     }
 
@@ -1103,6 +1227,7 @@ export class RacingScene extends ArcadeScene {
         g.lineBetween(sx - size * 0.55, sy + size * (dy + 0.12), sx, sy + size * dy);
         g.lineBetween(sx, sy + size * dy, sx + size * 0.55, sy + size * (dy + 0.12));
       }
+      this.roadGlow.add(sx, sy, size * 1.9, 0x38f9ff, 0.55 * pulse, 0.42);
     } else if (kind === 'oil_slick') {
       g.fillStyle(0x1a0933, 0.92);
       g.fillEllipse(sx, sy, size * 1.5, size * 0.46);
@@ -1120,6 +1245,7 @@ export class RacingScene extends ArcadeScene {
       const blink = Math.sin(this.animTime * 12) > 0;
       g.fillStyle(blink ? 0xffd93d : 0xff2e55, 1);
       g.fillCircle(sx, sy - bh - Math.max(2, size * 0.12), Math.max(2, size * 0.14));
+      if (blink) this.roadGlow.add(sx, sy - bh - size * 0.12, size * 0.9, 0xffb03a, 0.6);
     } else {
       // Traffic Pace Car (yellow retro sedan)
       this.drawRivalCar(g, sx, sy, size * 1.3, 0xfbbf24, false);
@@ -1155,7 +1281,9 @@ export class RacingScene extends ArcadeScene {
     g.fillStyle(0xff2e55, 1);
     g.fillRect(sx - w * 0.38, sy - h * 0.48, w * 0.16, Math.max(2, h * 0.14));
     g.fillRect(sx + w * 0.22, sy - h * 0.48, w * 0.16, Math.max(2, h * 0.14));
+    for (const side of [-0.3, 0.3]) this.roadGlow.add(sx + w * side, sy - h * 0.41, w * 0.34, 0xff2e55, 0.6);
     if (boosting) {
+      this.roadGlow.add(sx, sy, w * 0.6, 0x38f9ff, 0.6);
       g.fillStyle(0x38f9ff, 0.9);
       g.fillTriangle(sx - w * 0.12, sy - h * 0.2, sx + w * 0.12, sy - h * 0.2, sx, sy + h * 0.25);
     }
@@ -1283,6 +1411,9 @@ export class RacingScene extends ArcadeScene {
     g.fillStyle(0xff2e55, brakeGlow);
     g.fillRoundedRect(cx - 46, cy + 4, 22, 9, 2);
     g.fillRoundedRect(cx + 24, cy + 4, 22, 9, 2);
+    for (const lx of [cx - 35, cx + 35]) {
+      this.carGlow.add(lx, cy + 9, this.braking ? 62 : 34, 0xff2e55, this.braking ? 0.85 : 0.45);
+    }
 
     // Dual Exhaust Pipes + Afterburner Turbo Flames!
     g.fillStyle(0x1f293d, 1);
@@ -1290,6 +1421,7 @@ export class RacingScene extends ArcadeScene {
     g.fillCircle(cx + 14, cy + 20, 6);
     if (boosting) {
       const flameLen = 22 + Math.sin(this.animTime * 45) * 9;
+      this.carGlow.add(cx, cy + 34, 96, 0x38f9ff, 0.75, 0.7);
       for (const fx of [cx - 14, cx + 14]) {
         g.fillStyle(0x38f9ff, 0.95);
         g.fillTriangle(fx - 7, cy + 22, fx + 7, cy + 22, fx, cy + 22 + flameLen);

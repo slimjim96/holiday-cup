@@ -145,7 +145,7 @@ export function LobbyView({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))',
                 gap: 18,
                 marginTop: 18,
                 paddingTop: 16,
