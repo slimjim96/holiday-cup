@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import Phaser from 'phaser';
 import type { RacingStateSnapshot, ThemeId } from '../../types/protocol';
+import { mountArcadeGame } from '../shared/ArcadeScene';
 import { RacingScene, type RacingTelemetryPayload } from './RacingScene';
 
 export interface VirtualRaceControls {
@@ -31,39 +31,21 @@ export function RacingCanvas({
 }: RacingCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<RacingScene | null>(null);
-  const gameRef = useRef<Phaser.Game | null>(null);
   const telemetryRef = useRef(onTelemetry);
   telemetryRef.current = onTelemetry;
 
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
-    container.innerHTML = '';
-
     const scene = new RacingScene();
     sceneRef.current = scene;
     scene.setBridge(myId, spectateTargetId, theme, companyName, {
       onTelemetry: (p) => telemetryRef.current(p),
     });
 
-    const game = new Phaser.Game({
-      type: Phaser.AUTO,
-      parent: container,
-      width: 1280,
-      height: 720,
-      backgroundColor: '#09051d',
-      scale: {
-        mode: Phaser.Scale.FIT,
-        autoCenter: Phaser.Scale.CENTER_BOTH,
-      },
-      scene: [scene],
-    });
-    gameRef.current = game;
-
+    const unmount = mountArcadeGame(container, scene, '#09051d', { portraitOnPhones: true });
     return () => {
-      game.destroy(true);
-      container.innerHTML = '';
-      gameRef.current = null;
+      unmount();
       sceneRef.current = null;
     };
   }, []);

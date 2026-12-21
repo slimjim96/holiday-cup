@@ -9,6 +9,7 @@ import type {
   TrackObjectDef,
 } from '../../types/protocol';
 import { blendColor, drawArcadeBezel, hexToNum } from '../shared/arcadeHud';
+import { ArcadeScene } from '../shared/ArcadeScene';
 
 export interface RacingTelemetryPayload {
   progress: number;
@@ -51,7 +52,7 @@ const MAX_NORMAL_SPEED = 174; // MPH display & units/sec scaling
 const MAX_TURBO_SPEED = 236;
 const SPEED_TO_UNITS = 0.62; // 174 MPH -> ~108 track units/sec (~45s for 2 laps)
 
-export class RacingScene extends Phaser.Scene {
+export class RacingScene extends ArcadeScene {
   private callbacks: RacingSceneCallbacks | null = null;
   private latestState: RacingStateSnapshot | null = null;
   private myId: string | null = null;
@@ -114,6 +115,7 @@ export class RacingScene extends Phaser.Scene {
   private hitCooldowns = new Map<number, number>();
   private lastTelemetryAt = 0;
   private lastCountdownNum = 4;
+  private serverClockOffsetMs = 0;
   private goSoundPlayed = false;
 
   // Background horizon parallax
@@ -152,7 +154,7 @@ export class RacingScene extends Phaser.Scene {
   }
 
   public create(): void {
-    this.cameras.main.setBackgroundColor('#09051d');
+    this.setupViewport('#09051d');
 
     this.skyGfx = this.add.graphics().setDepth(1);
     this.roadGfx = this.add.graphics().setDepth(2);
@@ -269,8 +271,8 @@ export class RacingScene extends Phaser.Scene {
   }
 
   private layoutHud(): void {
-    const w = this.scale.width;
-    const h = this.scale.height;
+    const w = this.viewW;
+    const h = this.viewH;
     const boxW = 240;
     const boxH = 104;
     const bx = w - boxW - 14;
@@ -292,6 +294,9 @@ export class RacingScene extends Phaser.Scene {
   }
 
   public syncState(state: RacingStateSnapshot): void {
+    if (state.server_now_ms !== this.latestState?.server_now_ms) {
+      this.serverClockOffsetMs = state.server_now_ms - Date.now();
+    }
     this.latestState = state;
 
     const myRacer = state.racers.find((r) => r.player_id === this.myId);
@@ -414,9 +419,12 @@ export class RacingScene extends Phaser.Scene {
 
   private updateCountdownBanner(state: RacingStateSnapshot): void {
     if (state.phase === 'countdown' && state.phase_ends_at_ms) {
-      const msLeft = Math.max(0, state.phase_ends_at_ms - state.server_now_ms);
-      const sec = Math.ceil(msLeft / 1000);
-      if (sec >= 1 && sec <= 3) {
+      // No state arrives during the countdown, so estimate server time from the local clock
+      const msLeft = state.phase_ends_at_ms - (Date.now() + this.serverClockOffsetMs);
+      const sec = Math.max(1, Math.ceil(msLeft / 1000));
+      if (sec > 3) {
+        this.centerBanner.setText('GET READY').setColor('#f4f8ff').setVisible(true);
+      } else {
         if (sec < this.lastCountdownNum) {
           this.lastCountdownNum = sec;
           sound.play('race_beep');
@@ -594,8 +602,8 @@ export class RacingScene extends Phaser.Scene {
     camCarColor: string,
     camRacerId: string | null,
   ): void {
-    const w = this.scale.width;
-    const h = this.scale.height;
+    const w = this.viewW;
+    const h = this.viewH;
     const horizonY = h * 0.44;
     const shakeX = this.shakeTimer > 0 ? Math.sin(this.animTime * 60) * 7 : 0;
     const shakeY = this.shakeTimer > 0 ? Math.cos(this.animTime * 52) * 5 : 0;
@@ -1299,8 +1307,8 @@ export class RacingScene extends Phaser.Scene {
   }
 
   private spawnCarBurst(color: number, count: number): void {
-    const cx = this.scale.width * 0.5 + this.steerInput * 22;
-    const cy = this.scale.height - 76;
+    const cx = this.viewW * 0.5 + this.steerInput * 22;
+    const cy = this.viewH - 76;
     for (let i = 0; i < count; i++) {
       const ang = -Math.PI * 0.15 - Math.random() * Math.PI * 0.7;
       const spd = 110 + Math.random() * 220;

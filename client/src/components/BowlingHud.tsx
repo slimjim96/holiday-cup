@@ -227,7 +227,9 @@ export function BowlingHud({
           <div className="controls-banner">
             🎳 <strong style={{ color: bowling.last_roll.player_color }}>{bowling.last_roll.player_name}</strong>{' '}
             KNOCKED {bowling.last_roll.pins_knocked} PIN{bowling.last_roll.pins_knocked === 1 ? '' : 'S'} —{' '}
-            {bowling.standing_pins.length === 10
+            {bowling.last_roll.pins_knocked === 0
+              ? 'SHAKE IT OFF, ONE MORE TRY'
+              : bowling.standing_pins.length === 10
               ? 'FRESH RACK! BONUS BALL UP NEXT'
               : `${bowling.standing_pins.length} PIN${bowling.standing_pins.length === 1 ? '' : 'S'} LEFT FOR SPARE!`}
           </div>

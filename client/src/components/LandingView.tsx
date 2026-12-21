@@ -239,10 +239,8 @@ export function LandingView({
                   {cab.category === 'party' ? 'PARTY' : 'ARCADE'}
                 </span>
               </div>
-              <div className="font-display" style={{ fontWeight: 800, fontSize: 13 }}>
-                {cab.title}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--accent-primary)', fontWeight: 600 }}>
+              <div className="cabinet-card-title font-display">{cab.title}</div>
+              <div className="cabinet-card-sub">
                 {cab.subtitle} • Max {cab.maxPlayers}
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.45 }}>

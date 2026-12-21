@@ -8,6 +8,7 @@ import type {
   ThemeId,
 } from '../../types/protocol';
 import { drawArcadeBezel, hexToNum } from '../shared/arcadeHud';
+import { ArcadeScene } from '../shared/ArcadeScene';
 
 function rankLabel(rank: number): string {
   switch (rank) {
@@ -55,7 +56,7 @@ const POKER_HOUSE_QUIPS = [
   'ALL-IN REQUIRES MANAGER APPROVAL (JUST KIDDING)',
 ];
 
-export class PokerScene extends Phaser.Scene {
+export class PokerScene extends ArcadeScene {
   private latestState: PokerStateSnapshot | null = null;
   private myId: string | null = null;
   private themeId: ThemeId = 'synthwave';
@@ -81,7 +82,7 @@ export class PokerScene extends Phaser.Scene {
   }
 
   public create(): void {
-    this.cameras.main.setBackgroundColor('#070b18');
+    this.setupViewport('#070b18');
 
     this.tableGfx = this.add.graphics().setDepth(1);
     this.pulseGfx = this.add.graphics().setDepth(8);
@@ -166,8 +167,8 @@ export class PokerScene extends Phaser.Scene {
     g.clear();
     const pal = getTheme(this.themeId).phaser;
 
-    const w = this.scale.width;
-    const h = this.scale.height;
+    const w = this.viewW;
+    const h = this.viewH;
     const cx = w * 0.5;
     const cy = h * 0.485;
 
@@ -226,8 +227,8 @@ export class PokerScene extends Phaser.Scene {
   }
 
   private computeSeatPosition(state: PokerStateSnapshot, seatIndex: number): SeatLayout {
-    const w = this.scale.width;
-    const h = this.scale.height;
+    const w = this.viewW;
+    const h = this.viewH;
     const cx = w * 0.5;
     const cy = h * 0.485;
     const n = Math.max(1, state.seats.length);
@@ -267,8 +268,8 @@ export class PokerScene extends Phaser.Scene {
     this.dynamicContainer.removeAll(true);
     const pal = getTheme(this.themeId).phaser;
 
-    const w = this.scale.width;
-    const h = this.scale.height;
+    const w = this.viewW;
+    const h = this.viewH;
     const cx = w * 0.5;
     const cy = h * 0.485;
 

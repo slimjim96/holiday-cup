@@ -41,6 +41,28 @@ const HAT_OPTIONS = [
 ];
 const SKIN_SWATCHES = ['#f6d1b8', '#e5b28f', '#c78c62', '#8d5a3b'];
 
+function describeLaunch(room: RoomSnapshot, playerCount: number): string {
+  const people = `${playerCount} player${playerCount === 1 ? '' : 's'}`;
+  switch (room.config.selected_game) {
+    case 'golf':
+      return `Ready: ${room.config.golf_holes} holes with ${people}.`;
+    case 'bowling':
+      return `Ready: 10 frames with ${people}.`;
+    case 'racing':
+      return playerCount > 8
+        ? `Ready: 2 laps with 8 racers, ${playerCount - 8} spectating.`
+        : `Ready: 2 laps with ${people}.`;
+    case 'texas_holdem':
+      return `Ready: 10 hands with ${people}${playerCount === 1 ? ' and 3 retro bots' : ''}.`;
+    case 'scattergories':
+      return `Ready: 3 rounds with ${people}${playerCount === 1 ? ' and Blitz Bot' : ''}.`;
+    default: {
+      const bots = Math.max(0, 4 - playerCount);
+      return `Ready: 6 rounds with ${people}${bots ? ` and ${bots} party bot${bots === 1 ? '' : 's'}` : ''}.`;
+    }
+  }
+}
+
 export function LobbyView({
   room,
   myId,
@@ -64,59 +86,21 @@ export function LobbyView({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <section className="arcade-panel">
             <h2 className="panel-title font-display">
-              <span>SELECT ARCADE CABINET</span>
+              <span>PICK A GAME</span>
               <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>
                 {isHost ? 'HOST CONTROLS' : 'HOST SELECTS GAME'}
               </span>
             </h2>
 
-            <div className="cabinet-section-label font-display">ARCADE CABINETS</div>
-            <div className="cabinet-grid" style={{ marginBottom: 16 }}>
-              {GAME_CABINETS.filter((c) => c.category === 'arcade').map((cab) => {
-                const isSelected = room.config.selected_game === cab.id;
-                return (
-                  <button
-                    key={cab.id}
-                    type="button"
-                    className={`cabinet-card ${isSelected ? 'selected' : ''} ${
-                      cab.status !== 'playable' ? 'locked' : ''
-                    }`}
-                    onClick={() => {
-                      if (isHost) onUpdateConfig({ selected_game: cab.id });
-                    }}
-                    disabled={!isHost}
-                  >
-                    <div className="cabinet-art-frame">
-                      <CabinetArtwork game={cab.id} />
-                      <span className={`cabinet-badge cabinet-art-badge ${isSelected ? 'active' : 'ready'}`}>
-                        {isSelected ? 'SELECTED' : 'READY'}
-                      </span>
-                    </div>
-                    <div className="font-display" style={{ fontWeight: 800, fontSize: 13 }}>
-                      {cab.title}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--accent-primary)', fontWeight: 600 }}>
-                      Max {cab.maxPlayers} Players + Spectate
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                      {cab.description}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="cabinet-section-label font-display">
-              PARTY LOUNGE <span style={{ color: 'var(--accent-gold)', marginLeft: 6 }}>• JACKBOX-STYLE</span>
-            </div>
             <div className="cabinet-grid">
-              {GAME_CABINETS.filter((c) => c.category === 'party').map((cab) => {
+              {GAME_CABINETS.map((cab) => {
                 const isSelected = room.config.selected_game === cab.id;
                 return (
                   <button
                     key={cab.id}
                     type="button"
                     className={`cabinet-card ${isSelected ? 'selected' : ''}`}
+                    aria-pressed={isSelected}
                     onClick={() => {
                       if (isHost) onUpdateConfig({ selected_game: cab.id });
                     }}
@@ -125,21 +109,36 @@ export function LobbyView({
                     <div className="cabinet-art-frame">
                       <CabinetArtwork game={cab.id} />
                       <span className={`cabinet-badge cabinet-art-badge ${isSelected ? 'active' : 'ready'}`}>
-                        {isSelected ? 'SELECTED' : 'PARTY'}
+                        {isSelected ? 'SELECTED' : cab.category === 'party' ? 'PARTY' : 'ARCADE'}
                       </span>
                     </div>
-                    <div className="font-display" style={{ fontWeight: 800, fontSize: 13 }}>
-                      {cab.title}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--accent-gold)', fontWeight: 600 }}>
-                      {cab.subtitle}
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                      {cab.description}
-                    </div>
+                    <div className="cabinet-card-title font-display">{cab.title}</div>
+                    <div className="cabinet-card-sub">{cab.subtitle}</div>
                   </button>
                 );
               })}
+            </div>
+
+            <div className="launch-bar">
+              <div className="launch-bar-copy">
+                <div className="launch-bar-title font-display">{selectedCabinet?.title}</div>
+                <p>{selectedCabinet?.description}</p>
+                <p className="launch-bar-status">
+                  {isHost ? describeLaunch(room, players.length) : 'Waiting for the host to start the next round…'}
+                </p>
+              </div>
+              {isHost && (
+                <div className="launch-bar-actions">
+                  <button type="button" className="btn btn-primary btn-lg" disabled={!canStart} onClick={onStartGame}>
+                    ▶ START GAME
+                  </button>
+                  {room.members.some((m) => m.cup_points > 0) && (
+                    <button type="button" className="btn btn-secondary" onClick={onShowPodium}>
+                      🏆 CROWN CUP CHAMPION
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Game-specific options + Seasonal Theme Switcher */}
@@ -215,57 +214,6 @@ export function LobbyView({
                   onChange={(theme) => onUpdateConfig({ theme })}
                 />
               </div>
-            </div>
-
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: 12,
-                marginTop: 20,
-              }}
-            >
-              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                {isHost
-                  ? selectedCabinet?.status === 'playable'
-                    ? room.config.selected_game === 'golf'
-                      ? `Ready to launch ${selectedCabinet.title} (${room.config.golf_holes} holes) with ${players.length} player${players.length === 1 ? '' : 's'}.`
-                      : room.config.selected_game === 'bowling'
-                        ? `Ready to launch ${selectedCabinet.title} (10 frames) with ${players.length} player${players.length === 1 ? '' : 's'}.`
-                        : room.config.selected_game === 'racing'
-                          ? `Ready to launch ${selectedCabinet.title} (2 laps) with ${Math.min(8, players.length)} racer${players.length === 1 ? '' : 's'}${players.length > 8 ? ` (+${players.length - 8} spectating)` : ''}.`
-                          : room.config.selected_game === 'texas_holdem'
-                            ? `Ready to deal ${selectedCabinet.title} (10 hands) with ${players.length} player${players.length === 1 ? ' + 3 retro bots' : 's'}.`
-                            : room.config.selected_game === 'scattergories'
-                              ? `Ready to spin ${selectedCabinet.title} (3 rounds) with ${players.length} player${players.length === 1 ? ' + Blitz Bot' : 's'}.`
-                              : `Ready to deal ${selectedCabinet.title} (6 rounds) with ${players.length} player${players.length < 4 ? ` + ${4 - players.length} party bot${4 - players.length === 1 ? '' : 's'}` : 's'}.`
-                    : 'Select any arcade cabinet above to start!'
-                  : 'Waiting for the room host to start the next round...'}
-              </div>
-
-              {isHost && (
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  {room.members.some((m) => m.cup_points > 0) && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={onShowPodium}
-                    >
-                      🏆 CROWN CUP CHAMPION
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={!canStart}
-                    onClick={onStartGame}
-                  >
-                    ▶ START {selectedCabinet?.title ?? 'GAME'}
-                  </button>
-                </div>
-              )}
             </div>
           </section>
 

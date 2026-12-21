@@ -14,6 +14,7 @@ import {
   drawSegmentedMeter,
   hexToNum,
 } from '../shared/arcadeHud';
+import { ArcadeScene } from '../shared/ArcadeScene';
 
 type BowlStage = 'idle' | 'position' | 'power' | 'spin' | 'submitted';
 
@@ -51,7 +52,7 @@ const LANE_HALF_W = 1.75;
 const NEAR_PLANE = 1.0;
 const RELEASE_DELAY = 0.22;
 
-export class BowlingScene extends Phaser.Scene {
+export class BowlingScene extends ArcadeScene {
   private callbacks: BowlingSceneCallbacks | null = null;
   private latestState: BowlingStateSnapshot | null = null;
   private members: MemberView[] = [];
@@ -145,7 +146,7 @@ export class BowlingScene extends Phaser.Scene {
   }
 
   public create(): void {
-    this.cameras.main.setBackgroundColor('#070a1c');
+    this.setupViewport('#070a1c');
 
     this.bgGfx = this.add.graphics().setDepth(1);
     this.laneGfx = this.add.graphics().setDepth(2);
@@ -329,8 +330,8 @@ export class BowlingScene extends Phaser.Scene {
 
   private layoutHud(): void {
     if (!this.meterContainer) return;
-    const w = this.scale.width;
-    const h = this.scale.height;
+    const w = this.viewW;
+    const h = this.viewH;
     if (w >= 860) {
       this.meterContainer.setPosition(w - 222, h - 126);
     } else {
@@ -517,7 +518,7 @@ export class BowlingScene extends Phaser.Scene {
   }
 
   private drawOverheadTicker(dt: number): void {
-    const w = this.scale.width;
+    const w = this.viewW;
     const pal = getTheme(this.themeId).phaser;
     const boxW = Math.min(720, Math.max(360, w - 340));
     const boxH = 34;
@@ -699,7 +700,7 @@ export class BowlingScene extends Phaser.Scene {
   // ============================================================================
 
   private focal(): number {
-    return this.scale.height * 1.02;
+    return this.viewH * 1.02;
   }
 
   private worldToCam(wx: number, wy: number, wz: number): CamPt {
@@ -721,8 +722,8 @@ export class BowlingScene extends Phaser.Scene {
     const shakeX = this.shakeTimer > 0 ? Math.sin(this.animTime * 65) * 6.5 * (this.shakeTimer / 0.28) : 0;
     const shakeY = this.shakeTimer > 0 ? Math.cos(this.animTime * 58) * 4.5 * (this.shakeTimer / 0.28) : 0;
     return {
-      sx: this.scale.width * 0.5 + c.rx * scale + shakeX,
-      sy: this.scale.height * 0.36 - c.up * scale + shakeY,
+      sx: this.viewW * 0.5 + c.rx * scale + shakeX,
+      sy: this.viewH * 0.36 - c.up * scale + shakeY,
       fwd: c.fwd,
       scale,
     };
@@ -772,8 +773,8 @@ export class BowlingScene extends Phaser.Scene {
   // ============================================================================
 
   private renderAlley3D(state: BowlingStateSnapshot): void {
-    const w = this.scale.width;
-    const h = this.scale.height;
+    const w = this.viewW;
+    const h = this.viewH;
     const pal = getTheme(this.themeId).phaser;
     const primaryAccent = pal.primary;
     const secondaryAccent = pal.secondary;
@@ -1887,7 +1888,7 @@ export class BowlingScene extends Phaser.Scene {
 
     const boxW = 122;
     const boxH = 124;
-    const x0 = this.scale.width - boxW - 14;
+    const x0 = this.viewW - boxW - 14;
     const y0 = 14;
 
     drawArcadeBezel(g, x0, y0, boxW, boxH, pal.primary, pal, 11, false);

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import Phaser from 'phaser';
 import type { PokerStateSnapshot, ThemeId } from '../../types/protocol';
+import { mountArcadeGame } from '../shared/ArcadeScene';
 import { PokerScene } from './PokerScene';
 
 interface PokerCanvasProps {
@@ -12,35 +12,17 @@ interface PokerCanvasProps {
 export function PokerCanvas({ poker, myId, theme }: PokerCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<PokerScene | null>(null);
-  const gameRef = useRef<Phaser.Game | null>(null);
 
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
-    container.innerHTML = '';
-
     const scene = new PokerScene();
     sceneRef.current = scene;
     scene.setBridge(myId, theme);
 
-    const game = new Phaser.Game({
-      type: Phaser.AUTO,
-      parent: container,
-      width: 1280,
-      height: 720,
-      backgroundColor: '#070b18',
-      scale: {
-        mode: Phaser.Scale.FIT,
-        autoCenter: Phaser.Scale.CENTER_BOTH,
-      },
-      scene: [scene],
-    });
-    gameRef.current = game;
-
+    const unmount = mountArcadeGame(container, scene, '#070b18');
     return () => {
-      game.destroy(true);
-      container.innerHTML = '';
-      gameRef.current = null;
+      unmount();
       sceneRef.current = null;
     };
   }, []);

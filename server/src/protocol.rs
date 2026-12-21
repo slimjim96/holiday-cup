@@ -176,6 +176,12 @@ pub struct GolfHole {
     pub trees: Vec<TreeObstacle>,
     pub hills: Vec<TerrainHill>,
     pub green_elevation: f64,
+    /// Meter power (0.0..=1.0) that reaches the pin in calm air on this terrain.
+    pub pin_power: f64,
+    /// How far the wind moves that shot, in feet (+right, -left).
+    pub wind_push_right_ft: f64,
+    /// How far the wind moves that shot, in feet (+past the pin, -short of it).
+    pub wind_push_long_ft: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

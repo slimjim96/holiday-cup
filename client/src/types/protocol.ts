@@ -111,6 +111,9 @@ export interface GolfHole {
   trees: TreeObstacle[];
   hills: TerrainHill[];
   green_elevation: number;
+  pin_power: number;
+  wind_push_right_ft: number;
+  wind_push_long_ft: number;
 }
 
 export type TrajectoryEvent =
