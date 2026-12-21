@@ -1,11 +1,14 @@
 import Phaser from 'phaser';
 import { sound } from '../../services/sound';
+import { getHumorPack } from '../../themes/humor';
+import { getTheme, type PhaserThemePalette } from '../../themes/themes';
 import type {
   RacingStateSnapshot,
   RacingTrack,
   ThemeId,
   TrackObjectDef,
 } from '../../types/protocol';
+import { blendColor, drawArcadeBezel, hexToNum } from '../shared/arcadeHud';
 
 export interface RacingTelemetryPayload {
   progress: number;
@@ -48,17 +51,13 @@ const MAX_NORMAL_SPEED = 174; // MPH display & units/sec scaling
 const MAX_TURBO_SPEED = 236;
 const SPEED_TO_UNITS = 0.62; // 174 MPH -> ~108 track units/sec (~45s for 2 laps)
 
-function hexToNum(hex: string | undefined, fallback = 0x38f9ff): number {
-  if (!hex || typeof hex !== 'string') return fallback;
-  return Phaser.Display.Color.HexStringToColor(hex).color;
-}
-
 export class RacingScene extends Phaser.Scene {
   private callbacks: RacingSceneCallbacks | null = null;
   private latestState: RacingStateSnapshot | null = null;
   private myId: string | null = null;
   private spectateTargetId: string | null = null;
   private themeId: ThemeId = 'holiday84';
+  private companyName = '';
 
   // Graphics layers
   private skyGfx!: Phaser.GameObjects.Graphics;
@@ -68,9 +67,15 @@ export class RacingScene extends Phaser.Scene {
 
   // Text HUD
   private speedText!: Phaser.GameObjects.Text;
-  private gearText!: Phaser.GameObjects.Text;
+  private mphUnitText!: Phaser.GameObjects.Text;
+  private gearBadgeText!: Phaser.GameObjects.Text;
+  private statusHintText!: Phaser.GameObjects.Text;
+  private progressTitleText!: Phaser.GameObjects.Text;
+  private progressLapText!: Phaser.GameObjects.Text;
+  private turnWarningText!: Phaser.GameObjects.Text;
   private centerBanner!: Phaser.GameObjects.Text;
   private rivalLabels: Phaser.GameObjects.Text[] = [];
+  private billboardLabels: Phaser.GameObjects.Text[] = [];
 
   // Keyboard inputs
   private keyLeft?: Phaser.Input.Keyboard.Key;
@@ -81,6 +86,19 @@ export class RacingScene extends Phaser.Scene {
   private keyD?: Phaser.Input.Keyboard.Key;
   private keyW?: Phaser.Input.Keyboard.Key;
   private keyS?: Phaser.Input.Keyboard.Key;
+
+  // Virtual touch controls & crash/oil spark particles
+  private virtualControls = { left: false, right: false, gas: false, brake: false };
+  private fxParticles: Array<{
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    age: number;
+    maxAge: number;
+    color: number;
+    size: number;
+  }> = [];
 
   // Local car physics (for active racer)
   private initializedLocal = false;
@@ -110,15 +128,26 @@ export class RacingScene extends Phaser.Scene {
     super('RacingScene');
   }
 
+  public setVirtualControls(controls: {
+    left: boolean;
+    right: boolean;
+    gas: boolean;
+    brake: boolean;
+  }): void {
+    this.virtualControls = controls;
+  }
+
   public setBridge(
     myId: string | null,
     spectateTargetId: string | null,
     theme: ThemeId,
+    companyName: string,
     callbacks: RacingSceneCallbacks,
   ): void {
     this.myId = myId;
     this.spectateTargetId = spectateTargetId;
     this.themeId = theme;
+    this.companyName = companyName;
     this.callbacks = callbacks;
   }
 
@@ -131,26 +160,81 @@ export class RacingScene extends Phaser.Scene {
     this.hudGfx = this.add.graphics().setDepth(20);
 
     this.speedText = this.add
-      .text(0, 0, '0 MPH', {
+      .text(0, 0, '0', {
         fontFamily: '"Orbitron", sans-serif',
-        fontSize: '26px',
+        fontSize: '30px',
         fontStyle: 'bold',
-        color: '#38f9ff',
+        color: '#36e8ff',
         stroke: '#050a18',
-        strokeThickness: 5,
+        strokeThickness: 4,
       })
-      .setOrigin(1, 1)
+      .setOrigin(0, 0.5)
       .setDepth(22);
 
-    this.gearText = this.add
-      .text(0, 0, 'READY', {
+    this.mphUnitText = this.add
+      .text(0, 0, 'MPH', {
         fontFamily: '"Orbitron", sans-serif',
         fontSize: '11px',
         fontStyle: 'bold',
+        color: '#93a9d1',
+      })
+      .setOrigin(0, 0.5)
+      .setDepth(22);
+
+    this.gearBadgeText = this.add
+      .text(0, 0, 'G1', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#050a18',
+        backgroundColor: '#ffd93d',
+        padding: { x: 7, y: 3 },
+      })
+      .setOrigin(1, 0.5)
+      .setDepth(22);
+
+    this.statusHintText = this.add
+      .text(0, 0, '↑ GAS  •  ←/→ STEER  •  ↓ BRAKE', {
+        fontFamily: '"Space Grotesk", sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#9fb5d9',
+      })
+      .setOrigin(0.5, 0.5)
+      .setDepth(22);
+
+    this.progressTitleText = this.add
+      .text(0, 0, 'TRACK PROGRESS', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '9px',
+        fontStyle: 'bold',
+        color: '#93a9d1',
+      })
+      .setOrigin(0, 0.5)
+      .setDepth(22);
+
+    this.progressLapText = this.add
+      .text(0, 0, 'LAP 1 / 2', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '9px',
+        fontStyle: 'bold',
         color: '#ffd93d',
       })
-      .setOrigin(1, 1)
+      .setOrigin(1, 0.5)
       .setDepth(22);
+
+    this.turnWarningText = this.add
+      .text(640, 24, '', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '15px',
+        fontStyle: 'bold',
+        color: '#ffd93d',
+        backgroundColor: 'rgba(6,11,24,0.85)',
+        padding: { x: 12, y: 5 },
+      })
+      .setOrigin(0.5, 0)
+      .setDepth(24)
+      .setVisible(false);
 
     this.centerBanner = this.add
       .text(0, 0, '', {
@@ -187,8 +271,23 @@ export class RacingScene extends Phaser.Scene {
   private layoutHud(): void {
     const w = this.scale.width;
     const h = this.scale.height;
-    this.speedText?.setPosition(w - 22, h - 22);
-    this.gearText?.setPosition(w - 22, h - 54);
+    const boxW = 240;
+    const boxH = 104;
+    const bx = w - boxW - 14;
+    const by = h - boxH - 14;
+
+    this.speedText?.setPosition(bx + 16, by + 51);
+    this.mphUnitText?.setPosition(bx + 98, by + 55);
+    this.gearBadgeText?.setPosition(bx + boxW - 14, by + 51);
+    this.statusHintText?.setPosition(bx + boxW / 2, by + boxH - 14);
+
+    const pW = Math.min(310, w * 0.34);
+    const pH = 58;
+    const px = 14;
+    const py = h - pH - 14;
+    this.progressTitleText?.setPosition(px + 14, py + 14);
+    this.progressLapText?.setPosition(px + pW - 14, py + 14);
+
     this.centerBanner?.setPosition(w * 0.5, h * 0.34);
   }
 
@@ -288,9 +387,17 @@ export class RacingScene extends Phaser.Scene {
       }
     }
 
-    // Update horizon curve parallax
+    // Update horizon curve parallax & spark particles
     const curSeg = this.sampleTrackAt(state.track, camProgress);
     this.skyOffset += curSeg.curve * camSpeed * dt * 0.0045;
+    for (let i = this.fxParticles.length - 1; i >= 0; i--) {
+      const p = this.fxParticles[i];
+      p.age += dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 420 * dt;
+      if (p.age >= p.maxAge) this.fxParticles.splice(i, 1);
+    }
 
     // Render full Pole Position pseudo-3D frame!
     this.renderPolePositionFrame(
@@ -339,10 +446,10 @@ export class RacingScene extends Phaser.Scene {
   }
 
   private stepLocalCarPhysics(dt: number, nowTimeMs: number, track: RacingTrack): void {
-    const accelPressed = Boolean(this.keyUp?.isDown || this.keyW?.isDown);
-    const brakePressed = Boolean(this.keyDown?.isDown || this.keyS?.isDown);
-    const leftPressed = Boolean(this.keyLeft?.isDown || this.keyA?.isDown);
-    const rightPressed = Boolean(this.keyRight?.isDown || this.keyD?.isDown);
+    const accelPressed = Boolean(this.keyUp?.isDown || this.keyW?.isDown || this.virtualControls.gas);
+    const brakePressed = Boolean(this.keyDown?.isDown || this.keyS?.isDown || this.virtualControls.brake);
+    const leftPressed = Boolean(this.keyLeft?.isDown || this.keyA?.isDown || this.virtualControls.left);
+    const rightPressed = Boolean(this.keyRight?.isDown || this.keyD?.isDown || this.virtualControls.right);
 
     this.braking = brakePressed;
     this.boostTimer = Math.max(0, this.boostTimer - dt);
@@ -424,16 +531,19 @@ export class RacingScene extends Phaser.Scene {
         if (obj.kind === 'turbo_pad') {
           this.boostTimer = 1.95;
           this.localSpeed = Math.max(this.localSpeed + 55, 205);
+          this.spawnCarBurst(0x36e8ff, 12);
           sound.play('turbo_boost');
         } else if (obj.kind === 'oil_slick') {
           this.spinTimer = 0.95;
           this.localSpeed *= 0.62;
+          this.spawnCarBurst(0xb86bff, 14);
           sound.play('oil_spin');
         } else {
           // Barrier or Traffic Car crash!
           this.localSpeed *= 0.32;
           this.boostTimer = 0;
           this.shakeTimer = 0.32;
+          this.spawnCarBurst(0xff9f1c, 18);
           sound.play('crash');
         }
       }
@@ -552,10 +662,12 @@ export class RacingScene extends Phaser.Scene {
     const rg = this.roadGfx;
     rg.clear();
 
-    const grassA = this.themeId === 'holiday84' ? 0x0e3838 : 0x160f33;
-    const grassB = this.themeId === 'holiday84' ? 0x124745 : 0x1f1447;
-    const curbA = this.themeId === 'farewell' ? 0xffd166 : 0xff2e88;
+    const pal = getTheme(this.themeId).phaser;
+    const grassA = pal.grassA;
+    const grassB = pal.grassB;
+    const curbA = pal.curbA;
     const curbB = 0xf4f8ff;
+    const fogCol = pal.skyStops[2];
 
     // Collect sprites (track objects + rival cars) bucketed by segment index for accurate painter's sorting!
     const spritesBySeg = new Map<number, Array<() => void>>();
@@ -566,9 +678,12 @@ export class RacingScene extends Phaser.Scene {
       spritesBySeg.set(projIdx, arr);
     };
 
-    // Hide pooled rival labels before placing visible ones
+    // Hide pooled rival & billboard labels before placing visible ones
     this.rivalLabels.forEach((l) => l.setVisible(false));
+    this.billboardLabels.forEach((l) => l.setVisible(false));
     let rivalLabelIdx = 0;
+    let billboardLabelIdx = 0;
+    const humorBillboards = getHumorPack(this.themeId, this.companyName).racingBillboards;
 
     // Place Track Objects (Turbo Pads, Oil Slicks, Barriers, Traffic Cars)
     const camLapZ = ((camProgress % track.lap_length) + track.lap_length) % track.lap_length;
@@ -642,9 +757,11 @@ export class RacingScene extends Phaser.Scene {
 
       const alt = (((Math.floor(far.segIndex / 2) % 2) + 2) % 2) === 0;
       const isStartLine = far.worldLapZ < 14;
+      const distFog = Phaser.Math.Clamp((i - 40) / (DRAW_SEGS - 34), 0, 1);
+      const fogT = distFog * distFog * 0.42;
 
-      // 3A. Grass shoulder band
-      rg.fillStyle(alt ? grassA : grassB, 1);
+      // 3A. Grass shoulder band with atmospheric horizon haze
+      rg.fillStyle(blendColor(alt ? grassA : grassB, fogCol, fogT), 1);
       rg.fillRect(0, drawFarY, w, drawNearY - drawFarY + 1);
 
       // 3B. Rumble curbs
@@ -656,12 +773,13 @@ export class RacingScene extends Phaser.Scene {
         near.screenX,
         drawNearY,
         near.roadW * 1.16,
-        alt ? curbA : curbB,
+        blendColor(alt ? curbA : curbB, fogCol, fogT * 0.6),
       );
 
       // 3C. Hill-Shaded Road Asphalt (uphill crests catch sunlit sheen, valleys deepen!)
       const hillLit = far.hill > 0.2 ? 0x262d47 : far.hill < -0.2 ? 0x151929 : 0x1e2438;
-      const asphaltCol = isStartLine ? 0xffffff : alt ? hillLit : (far.hill > 0.2 ? 0x2c3452 : 0x22283d);
+      const rawAsphalt = isStartLine ? 0xffffff : alt ? hillLit : (far.hill > 0.2 ? 0x2c3452 : 0x22283d);
+      const asphaltCol = isStartLine ? rawAsphalt : blendColor(rawAsphalt, fogCol, fogT * 0.45);
       this.fillTrapezoid(
         rg,
         far.screenX,
@@ -705,18 +823,29 @@ export class RacingScene extends Phaser.Scene {
         }
       }
 
-      // 3D. Start/Finish Gantry Arch & Roadside 80s Props
+      // 3D. Start/Finish Gantry Arch, Neon Highway Lamps & Roadside 80s Props
       const posMod = (n: number, m: number) => ((n % m) + m) % m;
       if (posMod(far.segIndex, 600) === 0 || (far.worldLapZ >= 0 && far.worldLapZ < SEG_LEN)) {
-        this.drawStartGantry(rg, far.screenX, drawFarY, far.roadW);
+        this.drawStartGantry(rg, far.screenX, drawFarY, far.roadW, pal);
+      } else if (posMod(far.segIndex, 16) === 8) {
+        this.drawHighwayLampPair(rg, far.screenX, drawFarY, far.roadW, pal.primary);
       } else if (posMod(far.segIndex, 7) === 0) {
         const side = posMod(far.segIndex, 14) === 0 ? -1 : 1;
         const propX = far.screenX + side * far.roadW * 1.48;
         const propSize = far.roadW * 0.36;
         if (posMod(far.segIndex, 21) === 0) {
-          this.drawBillboard(rg, propX, drawFarY, propSize);
+          const msg = humorBillboards[Math.abs(Math.floor(far.segIndex / 21)) % humorBillboards.length];
+          billboardLabelIdx = this.drawBillboard(
+            rg,
+            propX,
+            drawFarY,
+            propSize,
+            pal,
+            msg,
+            billboardLabelIdx,
+          );
         } else {
-          this.drawRoadsideTree(rg, propX, drawFarY, propSize);
+          this.drawRoadsideTree(rg, propX, drawFarY, propSize, pal);
         }
       }
 
@@ -729,6 +858,19 @@ export class RacingScene extends Phaser.Scene {
 
     // 4. Foreground Chase-Cam Player Car + Turbo Speed Lines
     this.drawPlayerCar(w, h, camCarColor, camSpeed, camBoosting, camSpinning, shakeX, shakeY);
+
+    // 4B. OutRun-style Upcoming Sharp-Turn Chevron Warning
+    const aheadSeg = this.sampleTrackAt(track, camProgress + 88);
+    if (state.phase === 'racing' && Math.abs(aheadSeg.curve) >= 0.45 && camSpeed > 50) {
+      const blink = Math.sin(this.animTime * 14) > -0.25;
+      this.turnWarningText
+        .setPosition(w * 0.5, 20)
+        .setText(aheadSeg.curve > 0 ? 'SHARP RIGHT  ►►' : '◄◄  SHARP LEFT')
+        .setColor(pal.goldCss)
+        .setVisible(blink);
+    } else {
+      this.turnWarningText.setVisible(false);
+    }
 
     // 5. Retro Speedometer & Mini Lap Progress Bar
     this.drawRacingHud(state, w, h, camSpeed, camBoosting);
@@ -758,21 +900,13 @@ export class RacingScene extends Phaser.Scene {
   private drawRacingSky(w: number, h: number, hy: number): void {
     const g = this.skyGfx;
     g.clear();
-
-    const stops =
-      this.themeId === 'holiday84'
-        ? [
-            { stop: 0, col: 0x050b21 },
-            { stop: 0.45, col: 0x112554 },
-            { stop: 0.8, col: 0x2c3e80 },
-            { stop: 1, col: 0x45c4e8 },
-          ]
-        : [
-            { stop: 0, col: 0x09041c },
-            { stop: 0.4, col: 0x260d4f },
-            { stop: 0.78, col: 0x8f1f6d },
-            { stop: 1, col: 0xff6e54 },
-          ];
+    const pal = getTheme(this.themeId).phaser;
+    const stops = [
+      { stop: 0, col: pal.skyStops[0] },
+      { stop: 0.42, col: pal.skyStops[1] },
+      { stop: 0.78, col: pal.skyStops[2] },
+      { stop: 1, col: pal.skyStops[3] },
+    ];
 
     for (let i = 0; i < stops.length - 1; i++) {
       const y0 = Math.floor(hy * stops[i].stop);
@@ -782,11 +916,13 @@ export class RacingScene extends Phaser.Scene {
       g.fillRect(0, y0, w, Math.max(1, y1 - y0));
     }
 
-    // Retro striped sun / moon
+    // Retro striped sun / moon with soft atmospheric halo
     const sunX = w * 0.5 - ((this.skyOffset * 140) % (w * 0.8));
     const sunR = Math.min(w, h) * 0.11;
     const sunY = hy - sunR * 0.25;
-    g.fillStyle(0xffd93d, 0.94);
+    g.fillStyle(pal.gold, 0.16);
+    g.fillCircle(sunX, sunY, sunR * 1.38);
+    g.fillStyle(pal.gold, 0.94);
     g.fillCircle(sunX, sunY, sunR);
     g.fillStyle(stops[2].col, 0.82);
     for (let i = 0; i < 4; i++) {
@@ -797,7 +933,7 @@ export class RacingScene extends Phaser.Scene {
     const step = (w + 200) / 14;
     const shift = ((this.skyOffset * 260) % step + step) % step;
     const base = Math.floor((this.skyOffset * 260) / step);
-    g.fillStyle(0x131636, 1);
+    g.fillStyle(pal.mountainColor, 1);
     g.beginPath();
     g.moveTo(-40, hy + 2);
     for (let i = -1; i <= 15; i++) {
@@ -810,14 +946,50 @@ export class RacingScene extends Phaser.Scene {
     g.closePath();
     g.fillPath();
 
-    // Horizon glow line + fallback lower fill
-    g.lineStyle(2, 0x38f9ff, 0.6);
+    // Soft atmospheric horizon bloom + glow line
+    g.fillStyle(pal.horizonGlow, 0.14);
+    g.fillRect(0, hy - 14, w, 16);
+    g.lineStyle(2, pal.horizonGlow, 0.62);
     g.lineBetween(0, hy, w, hy);
-    g.fillStyle(0x0c2c30, 1);
+    g.fillStyle(pal.grassA, 1);
     g.fillRect(0, hy, w, h - hy + 2);
   }
 
-  private drawStartGantry(g: Phaser.GameObjects.Graphics, cx: number, y: number, roadW: number): void {
+  private drawHighwayLampPair(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    y: number,
+    roadW: number,
+    glowColor: number,
+  ): void {
+    const poleH = roadW * 0.58;
+    if (poleH < 12) return;
+    const postW = Math.max(1.5, roadW * 0.032);
+    for (const side of [-1, 1]) {
+      const px = cx + side * roadW * 1.24;
+      const armX = cx + side * roadW * 0.96;
+      g.fillStyle(0x475569, 0.9);
+      g.fillRect(px - postW / 2, y - poleH, postW, poleH);
+      g.lineStyle(Math.max(1.5, postW * 0.8), 0x94a3b8, 0.9);
+      g.lineBetween(px, y - poleH, armX, y - poleH * 0.96);
+      // Glowing lamp head & subtle road edge light pool
+      const lampR = Math.max(2, roadW * 0.045);
+      g.fillStyle(glowColor, 0.22);
+      g.fillCircle(armX, y - poleH * 0.94, lampR * 2.6);
+      g.fillStyle(0xf8fbff, 0.95);
+      g.fillCircle(armX, y - poleH * 0.94, lampR * 0.9);
+      g.fillStyle(glowColor, 0.08);
+      g.fillEllipse(armX, y, roadW * 0.34, Math.max(3, roadW * 0.06));
+    }
+  }
+
+  private drawStartGantry(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    y: number,
+    roadW: number,
+    pal: PhaserThemePalette,
+  ): void {
     const postW = Math.max(3, roadW * 0.08);
     const archH = Math.max(18, roadW * 0.72);
     g.fillStyle(0xdbeafe, 1);
@@ -825,42 +997,84 @@ export class RacingScene extends Phaser.Scene {
     g.fillRect(cx + roadW * 1.15, y - archH, postW, archH);
     // Overhead banner bar
     const barH = Math.max(8, archH * 0.24);
-    g.fillStyle(0x091229, 0.96);
+    g.fillStyle(pal.panelBg, 0.96);
     g.fillRect(cx - roadW * 1.18, y - archH, roadW * 2.36, barH);
-    g.lineStyle(2, 0x38f9ff, 0.95);
+    g.lineStyle(2, pal.primary, 0.95);
     g.strokeRect(cx - roadW * 1.18, y - archH, roadW * 2.36, barH);
   }
 
-  private drawRoadsideTree(g: Phaser.GameObjects.Graphics, x: number, y: number, size: number): void {
+  private drawRoadsideTree(
+    g: Phaser.GameObjects.Graphics,
+    x: number,
+    y: number,
+    size: number,
+    pal: PhaserThemePalette,
+  ): void {
     if (size < 5) return;
     g.fillStyle(0x051412, 0.42);
     g.fillEllipse(x + size * 0.16, y + 1, size * 0.9, size * 0.22);
     g.fillStyle(0x4a2f1d, 1);
     g.fillRect(x - size * 0.1, y - size * 0.35, size * 0.2, size * 0.35);
-    // 3D split sunlit-left / shadowed-right pine canopy
-    g.fillStyle(0x0a3d2b, 1);
+    // 3D split sunlit-left / shadowed-right seasonal canopy
+    g.fillStyle(pal.golfTreeDark, 1);
     g.fillTriangle(x, y - size * 0.3, x + size * 0.55, y - size * 0.3, x, y - size * 1.3);
-    g.fillStyle(0x167852, 1);
+    g.fillStyle(pal.golfTreeLit, 1);
     g.fillTriangle(x - size * 0.55, y - size * 0.3, x, y - size * 0.3, x, y - size * 1.3);
-    g.fillStyle(0x125e42, 1);
+    g.fillStyle(pal.golfTreeDark, 1);
     g.fillTriangle(x, y - size * 0.65, x + size * 0.42, y - size * 0.65, x, y - size * 1.52);
-    g.fillStyle(0x28b377, 1);
+    g.fillStyle(pal.golfTreeTip, 1);
     g.fillTriangle(x - size * 0.42, y - size * 0.65, x, y - size * 0.65, x, y - size * 1.52);
   }
 
-  private drawBillboard(g: Phaser.GameObjects.Graphics, x: number, y: number, size: number): void {
-    if (size < 7) return;
-    const bw = size * 1.35;
-    const bh = size * 0.65;
+  private drawBillboard(
+    g: Phaser.GameObjects.Graphics,
+    x: number,
+    y: number,
+    size: number,
+    pal: PhaserThemePalette,
+    slogan: string,
+    labelIdx: number,
+  ): number {
+    if (size < 7) return labelIdx;
+    const bw = size * 1.68;
+    const bh = size * 0.66;
     g.fillStyle(0x93a9d1, 1);
-    g.fillRect(x - bw * 0.3, y - size * 0.6, Math.max(2, size * 0.08), size * 0.6);
-    g.fillRect(x + bw * 0.22, y - size * 0.6, Math.max(2, size * 0.08), size * 0.6);
-    g.fillStyle(0x0b1636, 0.96);
-    g.fillRect(x - bw * 0.5, y - size * 0.6 - bh, bw, bh);
-    g.lineStyle(2, 0xff2e88, 0.95);
-    g.strokeRect(x - bw * 0.5, y - size * 0.6 - bh, bw, bh);
-    g.fillStyle(0x38f9ff, 0.85);
-    g.fillRect(x - bw * 0.36, y - size * 0.6 - bh * 0.62, bw * 0.72, Math.max(2, bh * 0.24));
+    g.fillRect(x - bw * 0.32, y - size * 0.58, Math.max(2, size * 0.08), size * 0.58);
+    g.fillRect(x + bw * 0.24, y - size * 0.58, Math.max(2, size * 0.08), size * 0.58);
+    const boardY = y - size * 0.58 - bh;
+    g.fillStyle(pal.panelBg, 0.96);
+    g.fillRoundedRect(x - bw * 0.5, boardY, bw, bh, 4);
+    g.lineStyle(2, pal.secondary, 0.95);
+    g.strokeRoundedRect(x - bw * 0.5, boardY, bw, bh, 4);
+
+    if (size >= 34 && labelIdx < 6) {
+      if (labelIdx >= this.billboardLabels.length) {
+        this.billboardLabels.push(
+          this.add
+            .text(0, 0, '', {
+              fontFamily: '"Orbitron", sans-serif',
+              fontSize: '10px',
+              fontStyle: 'bold',
+              color: '#ffd93d',
+            })
+            .setOrigin(0.5)
+            .setDepth(10),
+        );
+      }
+      const lbl = this.billboardLabels[labelIdx];
+      const fontPx = Phaser.Math.Clamp(Math.round(bh * 0.25), 8, 13);
+      lbl
+        .setText(slogan.slice(0, 22))
+        .setFontSize(fontPx)
+        .setColor(pal.goldCss)
+        .setPosition(x, boardY + bh * 0.5)
+        .setVisible(true);
+      return labelIdx + 1;
+    }
+
+    g.fillStyle(pal.primary, 0.78);
+    g.fillRect(x - bw * 0.36, boardY + bh * 0.36, bw * 0.72, Math.max(2, bh * 0.24));
+    return labelIdx;
   }
 
   private drawTrackObject(
@@ -970,7 +1184,12 @@ export class RacingScene extends Phaser.Scene {
       }
     }
 
-    // Ground shadow
+    // Ground shadow + subtle tire drift skid ribbons when cornering hard or spinning
+    if ((Math.abs(this.steerInput) > 0.65 && speed > 110) || spinning) {
+      g.fillStyle(0x050812, 0.48);
+      g.fillRect(cx - 56, cy + 28, 12, 22);
+      g.fillRect(cx + 44, cy + 28, 12, 22);
+    }
     g.fillStyle(0x040712, 0.55);
     g.fillEllipse(cx, cy + 32, 168, 28);
 
@@ -1070,6 +1289,32 @@ export class RacingScene extends Phaser.Scene {
         g.fillTriangle(fx - 4, cy + 22, fx + 4, cy + 22, fx, cy + 22 + flameLen * 0.65);
       }
     }
+
+    // Impact / Oil-Spin / Boost Spark Particles around rear chassis
+    for (const p of this.fxParticles) {
+      const alpha = Math.max(0, 1 - p.age / p.maxAge);
+      g.fillStyle(p.color, alpha);
+      g.fillCircle(p.x, p.y, p.size * (0.5 + 0.5 * alpha));
+    }
+  }
+
+  private spawnCarBurst(color: number, count: number): void {
+    const cx = this.scale.width * 0.5 + this.steerInput * 22;
+    const cy = this.scale.height - 76;
+    for (let i = 0; i < count; i++) {
+      const ang = -Math.PI * 0.15 - Math.random() * Math.PI * 0.7;
+      const spd = 110 + Math.random() * 220;
+      this.fxParticles.push({
+        x: cx + (Math.random() - 0.5) * 90,
+        y: cy + (Math.random() - 0.5) * 20,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 40,
+        age: 0,
+        maxAge: 0.35 + Math.random() * 0.25,
+        color: i % 3 === 0 ? 0xffd93d : color,
+        size: 3 + Math.random() * 3.5,
+      });
+    }
   }
 
   private drawRacingHud(
@@ -1081,65 +1326,135 @@ export class RacingScene extends Phaser.Scene {
   ): void {
     const g = this.hudGfx;
     g.clear();
+    const pal = getTheme(this.themeId).phaser;
 
-    // Bottom-right retro digital speedometer bezel
-    const boxW = 196;
-    const boxH = 78;
+    // 1. Bottom-Right Motorsport Digital Speedometer & 18-Segment LED Tachometer
+    const boxW = 240;
+    const boxH = 104;
     const bx = w - boxW - 14;
-    const by = h - boxH - 12;
+    const by = h - boxH - 14;
 
-    g.fillStyle(0x060d1f, 0.86);
-    g.fillRoundedRect(bx, by, boxW, boxH, 10);
-    g.lineStyle(1.8, boosting ? 0xff2e88 : 0x38f9ff, 0.85);
-    g.strokeRoundedRect(bx, by, boxW, boxH, 10);
+    drawArcadeBezel(
+      g,
+      bx,
+      by,
+      boxW,
+      boxH,
+      boosting ? pal.secondary : pal.primary,
+      pal,
+      12,
+      boosting,
+    );
 
-    // RPM / Speed progress bar
+    // 18-segment LED RPM tachometer bar at top of bezel
     const rpmFrac = Phaser.Math.Clamp(speed / MAX_TURBO_SPEED, 0, 1);
-    const barW = boxW - 22;
-    g.fillStyle(0x152547, 1);
-    g.fillRoundedRect(bx + 11, by + 10, barW, 10, 4);
-    g.fillStyle(boosting ? 0xff2e88 : rpmFrac > 0.65 ? 0x4dff88 : 0x38f9ff, 0.95);
-    g.fillRoundedRect(bx + 11, by + 10, Math.max(4, barW * rpmFrac), 10, 4);
+    const barX = bx + 14;
+    const barY = by + 13;
+    const barW = boxW - 28;
+    const barH = 12;
+    const segs = 18;
+    const gap = 2.5;
+    const segW = (barW - gap * (segs - 1)) / segs;
+
+    g.fillStyle(0x050914, 0.9);
+    g.fillRoundedRect(barX - 2, barY - 2, barW + 4, barH + 4, 4);
+    for (let i = 0; i < segs; i++) {
+      const f = (i + 0.5) / segs;
+      const sx = barX + i * (segW + gap);
+      const lit = f <= rpmFrac;
+      const col =
+        boosting && lit
+          ? pal.secondary
+          : f > 0.8
+            ? pal.danger
+            : f > 0.6
+              ? pal.gold
+              : f > 0.35
+                ? pal.green
+                : pal.primary;
+      g.fillStyle(lit ? col : pal.trackBg, lit ? 0.96 : 0.4);
+      g.fillRoundedRect(sx, barY, segW, barH, 1.5);
+    }
+
+    // Subtle divider above footer hint
+    g.lineStyle(1, 0xffffff, 0.08);
+    g.lineBetween(bx + 12, by + boxH - 27, bx + boxW - 12, by + boxH - 27);
+
+    const speedRounded = Math.round(speed);
+    const gear = boosting
+      ? 'TURBO'
+      : speedRounded < 42
+        ? 'G1'
+        : speedRounded < 88
+          ? 'G2'
+          : speedRounded < 135
+            ? 'G3'
+            : 'G4';
 
     this.speedText
-      .setText(`${Math.round(speed)} MPH`)
-      .setColor(boosting ? '#ff2e88' : '#38f9ff');
-    this.gearText
-      .setText(boosting ? '★ TURBO OVERDRIVE ★' : 'GAS [↑] • STEER [←/→]')
-      .setColor(boosting ? '#ffd93d' : '#93a9d1');
+      .setPosition(bx + 16, by + 52)
+      .setText(`${speedRounded}`)
+      .setColor(boosting ? pal.secondaryCss : pal.primaryCss);
+    this.mphUnitText
+      .setPosition(bx + 16 + Math.max(48, this.speedText.width + 6), by + 57)
+      .setColor(pal.textMutedCss);
+    this.gearBadgeText
+      .setPosition(bx + boxW - 14, by + 52)
+      .setText(gear)
+      .setBackgroundColor(boosting ? pal.secondaryCss : pal.goldCss);
+    this.statusHintText
+      .setPosition(bx + boxW / 2, by + boxH - 14)
+      .setText(boosting ? '★ TURBO OVERDRIVE ★' : '↑ GAS  •  ←/→ STEER  •  ↓ BRAKE')
+      .setColor(boosting ? pal.goldCss : pal.textMutedCss);
 
-    // Bottom-left Live Race Progress Bar showing all coworkers' dots racing to the checkered flag!
-    const pW = Math.min(280, w * 0.34);
-    const pH = 40;
+    // 2. Bottom-Left Live Race Progress Bar with Lap Header & Staggered Driver Dots
+    const pW = Math.min(310, w * 0.34);
+    const pH = 58;
     const px = 14;
-    const py = h - pH - 12;
-    g.fillStyle(0x060d1f, 0.84);
-    g.fillRoundedRect(px, py, pW, pH, 10);
-    g.lineStyle(1.4, 0x38f9ff, 0.6);
-    g.strokeRoundedRect(px, py, pW, pH, 10);
+    const py = h - pH - 14;
 
-    const lineX0 = px + 14;
-    const lineX1 = px + pW - 14;
-    const lineY = py + pH / 2;
-    g.lineStyle(3, 0x263963, 1);
+    drawArcadeBezel(g, px, py, pW, pH, pal.primary, pal, 11, false);
+
+    const myRacer = state.racers.find((r) => r.player_id === this.myId) ?? state.racers[0];
+    this.progressTitleText.setPosition(px + 14, py + 14).setColor(pal.textMutedCss);
+    this.progressLapText
+      .setPosition(px + pW - 14, py + 14)
+      .setText(`LAP ${myRacer?.lap ?? 1} / ${state.track.total_laps}`)
+      .setColor(pal.goldCss);
+
+    const lineX0 = px + 16;
+    const lineX1 = px + pW - 16;
+    const lineY = py + 38;
+    g.lineStyle(4, pal.trackBg, 1);
     g.lineBetween(lineX0, lineY, lineX1, lineY);
+
     // Mid-point (Lap 2 marker) & Finish checkered tick
-    g.lineStyle(1.5, 0xffd93d, 0.7);
-    g.lineBetween((lineX0 + lineX1) / 2, lineY - 7, (lineX0 + lineX1) / 2, lineY + 7);
+    const midX = (lineX0 + lineX1) / 2;
+    g.lineStyle(1.5, pal.gold, 0.78);
+    g.lineBetween(midX, lineY - 8, midX, lineY + 8);
     g.lineStyle(2.5, 0xffffff, 0.95);
     g.lineBetween(lineX1, lineY - 9, lineX1, lineY + 9);
 
     const totalDist = state.track.lap_length * state.track.total_laps;
-    for (const r of state.racers) {
-      const prog = r.player_id === this.myId ? this.localProgress : (this.rivals.get(r.player_id)?.progress ?? r.progress);
+    state.racers.forEach((r, idx) => {
+      const prog =
+        r.player_id === this.myId
+          ? this.localProgress
+          : (this.rivals.get(r.player_id)?.progress ?? r.progress);
       const frac = Phaser.Math.Clamp(prog / Math.max(1, totalDist), 0, 1);
       const dotX = Phaser.Math.Linear(lineX0, lineX1, frac);
-      g.fillStyle(hexToNum(r.player_color), 1);
-      g.fillCircle(dotX, lineY, r.player_id === this.myId ? 6 : 4.5);
-      if (r.player_id === this.myId) {
-        g.lineStyle(1.5, 0xffffff, 1);
-        g.strokeCircle(dotX, lineY, 6);
+      const isMe = r.player_id === this.myId;
+      // Subtle vertical stagger so packs of cars remain distinct
+      const dotY = isMe ? lineY : lineY + ((idx % 3) - 1) * 4.2;
+
+      if (isMe) {
+        g.fillStyle(pal.primary, 0.32);
+        g.fillCircle(dotX, dotY, 9.5);
       }
-    }
+      g.fillStyle(hexToNum(r.player_color), 1);
+      g.fillCircle(dotX, dotY, isMe ? 6 : 4.2);
+      g.lineStyle(isMe ? 1.8 : 1, isMe ? 0xffffff : 0x050a18, 0.95);
+      g.strokeCircle(dotX, dotY, isMe ? 6 : 4.2);
+    });
   }
 }

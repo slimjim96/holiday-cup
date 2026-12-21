@@ -7,6 +7,7 @@ interface GolfHudProps {
   myId: string | null;
   onSubmitShot: (power: number, aim: number) => void;
   onAdvance: () => void;
+  onPlayAgain: () => void;
   onReturnToLobby: () => void;
 }
 
@@ -15,6 +16,7 @@ export function GolfHud({
   myId,
   onSubmitShot,
   onAdvance,
+  onPlayAgain,
   onReturnToLobby,
 }: GolfHudProps) {
   const golf = room.golf;
@@ -163,6 +165,7 @@ export function GolfHud({
           members={room.members}
           myId={myId}
           theme={room.config.theme}
+          companyName={room.config.company_name}
           onSubmitShot={onSubmitShot}
         />
 
@@ -334,9 +337,14 @@ export function GolfHud({
               >
                 {golf.phase === 'match_complete' ? (
                   isHost ? (
-                    <button type="button" className="btn btn-primary" onClick={onReturnToLobby}>
-                      RETURN TO ROOM LOBBY
-                    </button>
+                    <>
+                      <button type="button" className="btn btn-secondary" onClick={onPlayAgain}>
+                        ↻ PLAY AGAIN
+                      </button>
+                      <button type="button" className="btn btn-primary" onClick={onReturnToLobby}>
+                        RETURN TO ROOM LOBBY
+                      </button>
+                    </>
                   ) : (
                     <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                       Waiting for host to return to lobby...

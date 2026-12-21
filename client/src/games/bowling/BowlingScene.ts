@@ -1,10 +1,19 @@
 import Phaser from 'phaser';
 import { sound } from '../../services/sound';
+import { getHumorPack } from '../../themes/humor';
+import { getTheme, type PhaserThemePalette } from '../../themes/themes';
 import type {
   BowlingRollRecord,
   BowlingStateSnapshot,
+  MemberView,
   ThemeId,
 } from '../../types/protocol';
+import {
+  drawArcadeBezel,
+  drawCenterZeroMeter,
+  drawSegmentedMeter,
+  hexToNum,
+} from '../shared/arcadeHud';
 
 type BowlStage = 'idle' | 'position' | 'power' | 'spin' | 'submitted';
 
@@ -42,35 +51,44 @@ const LANE_HALF_W = 1.75;
 const NEAR_PLANE = 1.0;
 const RELEASE_DELAY = 0.22;
 
-function hexToNum(hex: string | undefined, fallback = 0x38f9ff): number {
-  if (!hex || typeof hex !== 'string') return fallback;
-  return Phaser.Display.Color.HexStringToColor(hex).color;
-}
-
 export class BowlingScene extends Phaser.Scene {
   private callbacks: BowlingSceneCallbacks | null = null;
   private latestState: BowlingStateSnapshot | null = null;
+  private members: MemberView[] = [];
   private myId: string | null = null;
   private themeId: ThemeId = 'holiday84';
+  private companyName = '';
 
   // Graphics layers
   private bgGfx!: Phaser.GameObjects.Graphics;
   private laneGfx!: Phaser.GameObjects.Graphics;
   private worldGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
+  private tickerGfx!: Phaser.GameObjects.Graphics;
 
-  // Overhead neon marquee text & callout
+  // Overhead neon marquee text, rolling dry-humor LED ticker, callout & pin-rack header
   private marqueeText!: Phaser.GameObjects.Text;
+  private tickerText!: Phaser.GameObjects.Text;
+  private tickerMaskShape!: Phaser.GameObjects.Graphics;
+  private tickerScrollX = 0;
+  private tickerKey = '';
   private calloutText!: Phaser.GameObjects.Text;
+  private pinRackTitleText!: Phaser.GameObjects.Text;
+  private pinRackCountText!: Phaser.GameObjects.Text;
 
   // 3-Step Meter HUD
   private meterContainer!: Phaser.GameObjects.Container;
   private meterGfx!: Phaser.GameObjects.Graphics;
+  private meterStepText!: Phaser.GameObjects.Text;
   private meterTitleText!: Phaser.GameObjects.Text;
+  private posRowLabel!: Phaser.GameObjects.Text;
   private posLabelText!: Phaser.GameObjects.Text;
+  private powerRowLabel!: Phaser.GameObjects.Text;
   private powerLabelText!: Phaser.GameObjects.Text;
+  private spinRowLabel!: Phaser.GameObjects.Text;
   private spinLabelText!: Phaser.GameObjects.Text;
   private meterHintText!: Phaser.GameObjects.Text;
+  private lockFlash = 0;
 
   // Controls & meter state
   private stage: BowlStage = 'idle';
@@ -94,6 +112,8 @@ export class BowlingScene extends Phaser.Scene {
   private targetCamDownTilt = 0.26;
 
   private animTime = 0;
+  private shakeTimer = 0;
+  private calloutAge = 0;
 
   // Playback state
   private activeRoll: BowlingRollRecord | null = null;
@@ -103,15 +123,24 @@ export class BowlingScene extends Phaser.Scene {
   private gutterPlayed = false;
   private resultFanfarePlayed = false;
   private ballPos = { x: 0.35, y: -2.2, spinAngle: 0, inGutter: false, visible: true };
+  private ballTrail: Array<{ x: number; y: number }> = [];
   private impactSparks: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; age: number; color: number }> = [];
 
   constructor() {
     super('BowlingScene');
   }
 
-  public setBridge(myId: string | null, theme: ThemeId, callbacks: BowlingSceneCallbacks): void {
+  public setBridge(
+    myId: string | null,
+    theme: ThemeId,
+    companyName: string,
+    members: MemberView[],
+    callbacks: BowlingSceneCallbacks,
+  ): void {
     this.myId = myId;
     this.themeId = theme;
+    this.companyName = companyName;
+    this.members = members;
     this.callbacks = callbacks;
   }
 
@@ -121,7 +150,21 @@ export class BowlingScene extends Phaser.Scene {
     this.bgGfx = this.add.graphics().setDepth(1);
     this.laneGfx = this.add.graphics().setDepth(2);
     this.worldGfx = this.add.graphics().setDepth(4);
+    this.tickerGfx = this.add.graphics().setDepth(28);
     this.hudGfx = this.add.graphics().setDepth(30);
+
+    // Overhead Rolling Dry-Humor LED Ticker Board (clipped cleanly inside LED housing)
+    this.tickerMaskShape = this.make.graphics({ x: 0, y: 0 }, false);
+    this.tickerText = this.add
+      .text(0, 29, '', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#ffc940',
+      })
+      .setOrigin(0, 0.5)
+      .setDepth(29);
+    this.tickerText.setMask(this.tickerMaskShape.createGeometryMask());
 
     this.marqueeText = this.add
       .text(0, 0, "TURBO BOWL '84", {
@@ -147,6 +190,26 @@ export class BowlingScene extends Phaser.Scene {
       .setDepth(20)
       .setVisible(false);
 
+    this.pinRackTitleText = this.add
+      .text(0, 20, 'PIN RACK', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '9px',
+        fontStyle: 'bold',
+        color: '#93a9d1',
+      })
+      .setOrigin(0.5, 0)
+      .setDepth(31);
+
+    this.pinRackCountText = this.add
+      .text(0, 110, '10 STANDING', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '9px',
+        fontStyle: 'bold',
+        color: '#36e8ff',
+      })
+      .setOrigin(0.5, 0)
+      .setDepth(31);
+
     this.buildMeterHud();
 
     this.input.keyboard?.on('keydown-SPACE', () => this.handleAction());
@@ -165,52 +228,100 @@ export class BowlingScene extends Phaser.Scene {
     this.meterContainer = this.add.container(0, 0).setDepth(40).setVisible(false);
     this.meterGfx = this.add.graphics();
 
-    this.meterTitleText = this.add
-      .text(0, -84, 'STEP 1 / 3 • POSITION ON LANE', {
-        fontFamily: '"Orbitron", sans-serif',
-        fontSize: '12px',
-        fontStyle: 'bold',
-        color: '#38f9ff',
-      })
-      .setOrigin(0.5);
+    const barHalf = 180; // barW = 360
 
-    this.posLabelText = this.add
-      .text(164, -56, 'LANE POS', {
+    this.meterStepText = this.add
+      .text(-barHalf, -96, 'STEP 1/3', {
         fontFamily: '"Orbitron", sans-serif',
         fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#050a18',
+        backgroundColor: '#36e8ff',
+        padding: { x: 6, y: 2 },
+      })
+      .setOrigin(0, 0.5);
+
+    this.meterTitleText = this.add
+      .text(barHalf, -96, 'LOCK LANE POSITION', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#36e8ff',
+      })
+      .setOrigin(1, 0.5);
+
+    this.posRowLabel = this.add
+      .text(-barHalf, -68, 'LANE POSITION', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#f2f7ff',
+      })
+      .setOrigin(0, 0.5);
+
+    this.posLabelText = this.add
+      .text(barHalf, -68, 'CENTER', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
         color: '#ffd93d',
       })
       .setOrigin(1, 0.5);
 
-    this.powerLabelText = this.add
-      .text(164, -12, 'STRENGTH', {
+    this.powerRowLabel = this.add
+      .text(-barHalf, -14, 'BALL SPEED', {
         fontFamily: '"Orbitron", sans-serif',
         fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#93a9d1',
+      })
+      .setOrigin(0, 0.5);
+
+    this.powerLabelText = this.add
+      .text(barHalf, -14, 'NEXT', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
         color: '#93a9d1',
       })
       .setOrigin(1, 0.5);
 
-    this.spinLabelText = this.add
-      .text(164, 32, 'SPIN / HOOK', {
+    this.spinRowLabel = this.add
+      .text(-barHalf, 40, 'SPIN / HOOK', {
         fontFamily: '"Orbitron", sans-serif',
         fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#93a9d1',
+      })
+      .setOrigin(0, 0.5);
+
+    this.spinLabelText = this.add
+      .text(barHalf, 40, 'NEXT', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
         color: '#93a9d1',
       })
       .setOrigin(1, 0.5);
 
     this.meterHintText = this.add
-      .text(0, 72, 'PRESS [SPACE] OR CLICK TO LOCK LANE POSITION', {
+      .text(0, 91, '[SPACE] OR CLICK TO LOCK', {
         fontFamily: '"Space Grotesk", sans-serif',
-        fontSize: '10px',
-        color: '#b5c8ea',
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#9fb5d9',
       })
       .setOrigin(0.5);
 
     this.meterContainer.add([
       this.meterGfx,
+      this.meterStepText,
       this.meterTitleText,
+      this.posRowLabel,
       this.posLabelText,
+      this.powerRowLabel,
       this.powerLabelText,
+      this.spinRowLabel,
       this.spinLabelText,
       this.meterHintText,
     ]);
@@ -221,9 +332,9 @@ export class BowlingScene extends Phaser.Scene {
     const w = this.scale.width;
     const h = this.scale.height;
     if (w >= 860) {
-      this.meterContainer.setPosition(w - 208, h - 122);
+      this.meterContainer.setPosition(w - 222, h - 126);
     } else {
-      this.meterContainer.setPosition(w / 2, h - 122);
+      this.meterContainer.setPosition(w / 2, h - 126);
     }
     this.calloutText.setPosition(w / 2, h * 0.28);
   }
@@ -299,11 +410,13 @@ export class BowlingScene extends Phaser.Scene {
       this.laneX = this.evalPosition();
       this.stage = 'power';
       this.powerPhase = 0;
+      this.lockFlash = 1;
       sound.play('meter_lock');
     } else if (this.stage === 'power') {
       this.lockedPower = this.evalPower();
       this.stage = 'spin';
       this.spinPhase = 0;
+      this.lockFlash = 1;
       sound.play('meter_lock');
     } else if (this.stage === 'spin') {
       this.lockedSpin = this.evalSpin();
@@ -331,10 +444,13 @@ export class BowlingScene extends Phaser.Scene {
   private startRollPlayback(roll: BowlingRollRecord): void {
     this.activeRoll = roll;
     this.rollElapsed = 0;
+    this.shakeTimer = 0;
+    this.calloutAge = 0;
     this.releasePlayed = false;
     this.impactPlayed = false;
     this.gutterPlayed = false;
     this.resultFanfarePlayed = false;
+    this.ballTrail = [];
     this.impactSparks = [];
     this.calloutText.setVisible(false);
     this.ballPos = {
@@ -342,7 +458,7 @@ export class BowlingScene extends Phaser.Scene {
       y: -1.6,
       spinAngle: 0,
       inGutter: false,
-      visible: true,
+      visible: false, // held in bowler's hand until release!
     };
   }
 
@@ -353,6 +469,7 @@ export class BowlingScene extends Phaser.Scene {
     if (!state) return;
 
     // 1. Update aiming controls & meters (snappy arcade challenge speeds!)
+    this.lockFlash = Math.max(0, this.lockFlash - dt * 3.5);
     if (this.isMyTurn()) {
       if (this.stage === 'position') {
         this.posPhase += dt * 3.15;
@@ -366,6 +483,14 @@ export class BowlingScene extends Phaser.Scene {
     }
 
     // 2. Playback & Camera
+    this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+    if (this.calloutText.visible) {
+      this.calloutAge += dt;
+      const pop = Math.min(1, this.calloutAge / 0.24);
+      const scale = pop < 1 ? 0.55 + Math.sin(pop * Math.PI * 0.72) * 0.58 : 1.0 + Math.sin(this.animTime * 6) * 0.035;
+      this.calloutText.setScale(scale);
+    }
+
     this.updatePlaybackAndCamera(dt, state);
 
     const camLerp = Math.min(1, dt * 5.0);
@@ -385,18 +510,69 @@ export class BowlingScene extends Phaser.Scene {
       if (sp.age > 0.55) this.impactSparks.splice(i, 1);
     }
 
-    // 3. Render 3D Neon Alley
+    // 3. Render 3D Neon Alley, Rolling LED Ticker & Pin Rack HUD
     this.renderAlley3D(state);
+    this.drawOverheadTicker(dt);
     this.drawPinRackHud(state);
+  }
+
+  private drawOverheadTicker(dt: number): void {
+    const w = this.scale.width;
+    const pal = getTheme(this.themeId).phaser;
+    const boxW = Math.min(720, Math.max(360, w - 340));
+    const boxH = 34;
+    const x0 = Math.round((w - boxW) * 0.5);
+    const y0 = 14;
+
+    const g = this.tickerGfx;
+    g.clear();
+    drawArcadeBezel(g, x0, y0, boxW, boxH, pal.primary, pal, 9, false);
+
+    // Subtle LED matrix recess & scanline accent
+    g.fillStyle(0x040712, 0.94);
+    g.fillRoundedRect(x0 + 8, y0 + 5, boxW - 16, boxH - 10, 5);
+    g.lineStyle(1, pal.primary, 0.16);
+    g.lineBetween(x0 + 12, y0 + boxH * 0.5, x0 + boxW - 12, y0 + boxH * 0.5);
+
+    // Corner LED status pips
+    const blink = Math.sin(this.animTime * 4.5) > 0;
+    g.fillStyle(blink ? pal.secondary : pal.gold, 0.9);
+    g.fillCircle(x0 + 16, y0 + boxH * 0.5, 2.8);
+    g.fillCircle(x0 + boxW - 16, y0 + boxH * 0.5, 2.8);
+
+    // Update mask rect to clip scrolling text neatly inside the LED screen
+    const clipX = x0 + 24;
+    const clipW = boxW - 48;
+    this.tickerMaskShape.clear();
+    this.tickerMaskShape.fillStyle(0xffffff, 1);
+    this.tickerMaskShape.fillRect(clipX, y0 + 4, clipW, boxH - 8);
+
+    // Rebuild rolling string when theme or company name changes
+    const key = `${this.themeId}|${this.companyName}`;
+    if (this.tickerKey !== key) {
+      this.tickerKey = key;
+      const quips = getHumorPack(this.themeId, this.companyName).bowlingTicker;
+      const joined = quips.join('     ★     ');
+      this.tickerText.setText(`${joined}     ★     ${joined}`);
+      this.tickerScrollX = 0;
+    }
+
+    const halfWidth = Math.max(200, this.tickerText.width * 0.5);
+    this.tickerScrollX = (this.tickerScrollX + dt * 54) % halfWidth;
+    this.tickerText
+      .setPosition(clipX - this.tickerScrollX, y0 + boxH * 0.5)
+      .setColor(pal.goldCss);
   }
 
   private updatePlaybackAndCamera(dt: number, state: BowlingStateSnapshot): void {
     if (state.phase === 'aiming') {
       const bx = this.isMyTurn() ? this.laneX * 1.48 : 0.0;
-      this.ballPos = { x: bx, y: -2.0, spinAngle: 0, inGutter: false, visible: true };
-      this.targetCamX = bx * 0.18;
-      this.targetCamY = -10.8;
-      this.targetCamZ = 7.6;
+      this.ballTrail = [];
+      // Ball is held in bowler's hand during aiming!
+      this.ballPos = { x: bx, y: -2.0, spinAngle: 0, inGutter: false, visible: false };
+      this.targetCamX = bx * 0.16;
+      this.targetCamY = -10.6;
+      this.targetCamZ = 7.4;
       this.targetCamDownTilt = 0.26;
       return;
     }
@@ -406,12 +582,13 @@ export class BowlingScene extends Phaser.Scene {
       this.rollElapsed += dt;
 
       if (this.rollElapsed < RELEASE_DELAY) {
+        // Bowler is stepping & swinging ball forward toward foul line
         this.ballPos = {
           x: roll.lane_x * 1.48,
           y: Phaser.Math.Linear(-2.4, 0.0, this.rollElapsed / RELEASE_DELAY),
           spinAngle: 0,
           inGutter: false,
-          visible: true,
+          visible: false,
         };
         return;
       }
@@ -447,6 +624,13 @@ export class BowlingScene extends Phaser.Scene {
         inGutter: sample.in_gutter,
         visible: sample.y < 65.4,
       };
+      if (sample.y >= 0.4 && sample.y < 62 && !sample.in_gutter) {
+        const lastT = this.ballTrail[this.ballTrail.length - 1];
+        if (!lastT || Math.hypot(sample.x - lastT.x, sample.y - lastT.y) > 0.8) {
+          this.ballTrail.push({ x: sample.x, y: sample.y });
+          if (this.ballTrail.length > 36) this.ballTrail.shift();
+        }
+      }
 
       if (sample.in_gutter && !this.gutterPlayed) {
         this.gutterPlayed = true;
@@ -455,30 +639,33 @@ export class BowlingScene extends Phaser.Scene {
 
       if (roll.impact_time !== null && rollT >= roll.impact_time && !this.impactPlayed) {
         this.impactPlayed = true;
+        this.shakeTimer = roll.is_strike ? 0.28 : 0.16;
         sound.play('pin_crash');
-        for (let i = 0; i < 16; i++) {
-          const ang = (i / 16) * Math.PI * 2;
+        const sparkCount = roll.is_strike ? 24 : 14;
+        for (let i = 0; i < sparkCount; i++) {
+          const ang = (i / sparkCount) * Math.PI * 2;
           this.impactSparks.push({
             x: sample.x,
             y: Math.min(62, sample.y + 0.5),
             z: 0.9,
-            vx: Math.cos(ang) * (2.5 + (i % 3) * 1.4),
-            vy: Math.sin(ang) * 2.5 + 3.0,
-            vz: 4.5 + (i % 4) * 1.5,
+            vx: Math.cos(ang) * (2.6 + (i % 3) * 1.5),
+            vy: Math.sin(ang) * 2.5 + 3.2,
+            vz: 4.8 + (i % 4) * 1.5,
             age: 0,
-            color: i % 2 === 0 ? 0xffd93d : 0x38f9ff,
+            color: i % 2 === 0 ? 0xffd93d : 0x36e8ff,
           });
         }
       }
 
       if (rollT >= roll.duration_sec - 0.15 && !this.resultFanfarePlayed) {
         this.resultFanfarePlayed = true;
+        this.calloutAge = 0;
         if (roll.is_strike) {
           sound.play('strike');
-          this.calloutText.setText('STRIKE!!').setColor('#ffd93d').setVisible(true);
+          this.calloutText.setText('★ STRIKE!! ★').setColor('#ffd93d').setVisible(true);
         } else if (roll.is_spare) {
           sound.play('spare');
-          this.calloutText.setText('SPARE!').setColor('#4dff88').setVisible(true);
+          this.calloutText.setText('★ SPARE! ★').setColor('#4dff88').setVisible(true);
         } else if (roll.is_gutter) {
           this.calloutText.setText('GUTTER!').setColor('#ff4d6d').setVisible(true);
         } else if (roll.is_split) {
@@ -531,9 +718,11 @@ export class BowlingScene extends Phaser.Scene {
 
   private camToScreen(c: CamPt): ScreenPt {
     const scale = this.focal() / c.fwd;
+    const shakeX = this.shakeTimer > 0 ? Math.sin(this.animTime * 65) * 6.5 * (this.shakeTimer / 0.28) : 0;
+    const shakeY = this.shakeTimer > 0 ? Math.cos(this.animTime * 58) * 4.5 * (this.shakeTimer / 0.28) : 0;
     return {
-      sx: this.scale.width * 0.5 + c.rx * scale,
-      sy: this.scale.height * 0.36 - c.up * scale,
+      sx: this.scale.width * 0.5 + c.rx * scale + shakeX,
+      sy: this.scale.height * 0.36 - c.up * scale + shakeY,
       fwd: c.fwd,
       scale,
     };
@@ -585,42 +774,94 @@ export class BowlingScene extends Phaser.Scene {
   private renderAlley3D(state: BowlingStateSnapshot): void {
     const w = this.scale.width;
     const h = this.scale.height;
-    const primaryAccent =
-      this.themeId === 'synthwave' ? 0xff4fd8 : this.themeId === 'farewell' ? 0xffd166 : 0x38f9ff;
-    const secondaryAccent =
-      this.themeId === 'farewell' ? 0x06d6a0 : 0xff2e88;
+    const pal = getTheme(this.themeId).phaser;
+    const primaryAccent = pal.primary;
+    const secondaryAccent = pal.secondary;
 
-    // 1. Alley Background & Glowing Overhead Perspective Arches
+    // 1. Sleek Cosmic Bowling Center Architecture (Clean Cove Ceiling + Converging Light Strips)
     const bg = this.bgGfx;
     bg.clear();
-    bg.fillStyle(0x070b1c, 1);
+    bg.fillStyle(pal.alleyBg, 1);
     bg.fillRect(0, 0, w, h);
 
-    // Subtle cosmic floor & dark neighboring alley panels
-    bg.fillStyle(0x0b1228, 1);
+    // Upper cosmic ceiling cove & warm ambient bowling center wall gradient
+    bg.fillStyle(pal.alleyWall, 1);
+    bg.fillGradientStyle(pal.alleyBg, pal.alleyBg, pal.alleyWall, pal.alleyWall, 1);
+    bg.fillRect(0, 0, w, h * 0.34);
+
+    bg.fillStyle(pal.alleyFloor, 1);
+    bg.fillGradientStyle(pal.alleyWall, pal.alleyWall, pal.alleyFloor, pal.alleyFloor, 1);
     bg.fillRect(0, h * 0.34, w, h * 0.66);
 
-    // Overhead perspective neon arches down the alley ceiling
-    for (const archY of [5, 18, 32, 46, 60]) {
-      const tl = this.project(-4.8, archY, 7.5);
-      const tr = this.project(4.8, archY, 7.5);
-      const bl = this.project(-4.8, archY, 0);
-      const br = this.project(4.8, archY, 0);
-      if (tl && tr && bl && br) {
-        const col = archY % 2 === 0 ? primaryAccent : secondaryAccent;
-        bg.lineStyle(2, col, 0.28);
-        bg.lineBetween(bl.sx, bl.sy, tl.sx, tl.sy);
-        bg.lineBetween(tl.sx, tl.sy, tr.sx, tr.sy);
-        bg.lineBetween(tr.sx, tr.sy, br.sx, br.sy);
+    // Soft atmospheric overhead cove glow behind the pin deck
+    const wallY = h * 0.34;
+    bg.fillStyle(primaryAccent, 0.08);
+    bg.fillEllipse(w * 0.5, wallY - 12, w * 0.72, 130);
+    bg.fillStyle(secondaryAccent, 0.05);
+    bg.fillEllipse(w * 0.5, wallY - 24, w * 0.48, 86);
+    bg.lineStyle(1.4, primaryAccent, 0.28);
+    bg.lineBetween(0, wallY, w, wallY);
+
+    // Converging perspective ceiling light strips leading the eye cleanly down to the pins!
+    for (const [lx, col] of [
+      [-2.3, primaryAccent],
+      [0, pal.gold],
+      [2.3, primaryAccent],
+      [-5.6, secondaryAccent],
+      [5.6, secondaryAccent],
+    ] as Array<[number, number]>) {
+      const c0 = this.project(lx, -2, 7.6);
+      const c1 = this.project(lx, 62, 6.8);
+      if (c0 && c1) {
+        bg.lineStyle(6, col, 0.08);
+        bg.lineBetween(c0.sx, c0.sy, c1.sx, c1.sy);
+        bg.lineStyle(1.6, col, 0.32);
+        bg.lineBetween(c0.sx, c0.sy, c1.sx, c1.sy);
       }
     }
 
-    // 2. Lane Surface, Gutters, Wood Boards, Aim Arrows, Foul Line & Masking Unit
+    // Subtle recessed ceiling cove lamps (clean ovals along the light tracks, no harsh wireframe poles!)
+    for (const lampY of [12, 28, 44, 58]) {
+      for (const lx of [-2.3, 2.3]) {
+        const lp = this.project(lx, lampY, 7.2);
+        if (lp) {
+          const lr = Phaser.Math.Clamp(lp.scale * 0.22, 3, 12);
+          bg.fillStyle(primaryAccent, 0.16);
+          bg.fillEllipse(lp.sx, lp.sy, lr * 3.2, lr * 1.1);
+          bg.fillStyle(0xffffff, 0.78);
+          bg.fillEllipse(lp.sx, lp.sy, lr * 1.4, lr * 0.45);
+        }
+      }
+    }
+
+    // Overhead warm spotlight bloom over the pin deck
+    const deckSpot = this.project(0, 61, 1.4);
+    if (deckSpot) {
+      bg.fillStyle(primaryAccent, 0.1);
+      bg.fillEllipse(deckSpot.sx, deckSpot.sy, 320, 125);
+      bg.fillStyle(0xfff4d9, 0.09);
+      bg.fillEllipse(deckSpot.sx, deckSpot.sy, 180, 68);
+    }
+
+    // 2. Lane Surface, Adjacent Active Lanes, Ball Return, Kickbacks & Masking Unit
     const lg = this.laneGfx;
     lg.clear();
 
-    // Adjacent shadowy lanes for bowling-center realism
+    // Adjacent Lit Cosmic Lanes (wood planks + dark gutters + subtle neon rail + mini masking units)
     for (const offset of [-5.8, 5.8]) {
+      // Recessed gutters flanking adjacent lane
+      this.fillQuad(
+        lg,
+        [
+          { x: offset - 2.3, y: -10 },
+          { x: offset + 2.3, y: -10 },
+          { x: offset + 2.3, y: 64 },
+          { x: offset - 2.3, y: 64 },
+        ],
+        0x070a18,
+        0.85,
+      );
+      // Dimmed oiled wood surface on neighboring lane
       this.fillQuad(
         lg,
         [
@@ -629,43 +870,104 @@ export class BowlingScene extends Phaser.Scene {
           { x: offset + 1.75, y: 64 },
           { x: offset - 1.75, y: 64 },
         ],
-        0x17142b,
-        0.9,
+        pal.alleyWall,
+        0.82,
+      );
+      this.fillQuad(
+        lg,
+        [
+          { x: offset - 1.1, y: -10 },
+          { x: offset + 1.1, y: -10 },
+          { x: offset + 1.1, y: 64 },
+          { x: offset - 1.1, y: 64 },
+        ],
+        pal.laneWoodDark,
+        0.22,
+      );
+      // Subtle neon rail accent on adjacent lanes
+      const nr0 = this.project(offset + (offset < 0 ? 1.75 : -1.75), -6, 0.04);
+      const nr1 = this.project(offset + (offset < 0 ? 1.75 : -1.75), 64, 0.04);
+      if (nr0 && nr1) {
+        lg.lineStyle(1.8, secondaryAccent, 0.36);
+        lg.lineBetween(nr0.sx, nr0.sy, nr1.sx, nr1.sy);
+      }
+      // Adjacent masking unit silhouette
+      this.fillQuad(
+        lg,
+        [
+          { x: offset - 2.1, y: 62.5, z: 3.1 },
+          { x: offset + 2.1, y: 62.5, z: 3.1 },
+          { x: offset + 2.1, y: 62.5, z: 5.8 },
+          { x: offset - 2.1, y: 62.5, z: 5.8 },
+        ],
+        pal.panelBg,
+        0.88,
       );
     }
 
-    // Left & Right Gutters (recessed dark troughs)
-    this.fillQuad(
-      lg,
-      [
-        { x: -2.42, y: -10 },
-        { x: -LANE_HALF_W, y: -10 },
-        { x: -LANE_HALF_W, y: 65.5 },
-        { x: -2.42, y: 65.5 },
-      ],
-      0x060a16,
-      1,
-    );
-    this.fillQuad(
-      lg,
-      [
-        { x: LANE_HALF_W, y: -10 },
-        { x: 2.42, y: -10 },
-        { x: 2.42, y: 65.5 },
-        { x: LANE_HALF_W, y: 65.5 },
-      ],
-      0x060a16,
-      1,
-    );
+    // Classic Glowing Ball Return Hood & Rack on left approach divider!
+    const brBase = this.project(-3.05, -2.2, 0);
+    if (brBase) {
+      const s = Phaser.Math.Clamp(brBase.scale * 0.42, 16, 46);
+      lg.fillStyle(0x040712, 0.55);
+      lg.fillEllipse(brBase.sx, brBase.sy + 4, s * 2.5, s * 0.65);
+      // Sleek hooded fiberglass ball return housing
+      lg.fillStyle(pal.panelInner, 1);
+      lg.fillRoundedRect(brBase.sx - s * 0.95, brBase.sy - s * 1.1, s * 1.9, s * 1.15, 8);
+      lg.lineStyle(1.8, primaryAccent, 0.78);
+      lg.strokeRoundedRect(brBase.sx - s * 0.95, brBase.sy - s * 1.1, s * 1.9, s * 1.15, 8);
+      // 3 glossy spare bowling balls resting in rack
+      const rackCols = [pal.secondary, pal.gold, pal.primary];
+      rackCols.forEach((rc, idx) => {
+        const bx = brBase.sx - s * 0.52 + idx * (s * 0.52);
+        const by = brBase.sy - s * 0.35;
+        lg.fillStyle(rc, 0.95);
+        lg.fillCircle(bx, by, s * 0.25);
+        lg.fillStyle(0xffffff, 0.5);
+        lg.fillCircle(bx - s * 0.07, by - s * 0.08, s * 0.08);
+      });
+    }
 
-    // Polished 80s Maple Lane Deck (alternating warm wood planks with specular overhead sheen!)
-    const plankCount = 7;
+    // Left & Right Gutters (deep recessed troughs with inner shadow rim)
+    for (const side of [-1, 1]) {
+      const xIn = side < 0 ? -LANE_HALF_W : LANE_HALF_W;
+      const xOut = side < 0 ? -2.45 : 2.45;
+      this.fillQuad(
+        lg,
+        [
+          { x: Math.min(xIn, xOut), y: -10 },
+          { x: Math.max(xIn, xOut), y: -10 },
+          { x: Math.max(xIn, xOut), y: 65.5 },
+          { x: Math.min(xIn, xOut), y: 65.5 },
+        ],
+        0x050814,
+        1,
+      );
+      // Subtle gutter bottom highlight reflection
+      const gMid = (xIn + xOut) * 0.5;
+      const g0 = this.project(gMid, -4, 0.01);
+      const g1 = this.project(gMid, 64, 0.01);
+      if (g0 && g1) {
+        lg.lineStyle(1.2, primaryAccent, 0.16);
+        lg.lineBetween(g0.sx, g0.sy, g1.sx, g1.sy);
+      }
+    }
+
+    // Polished Theme-Tinted Maple Lane Deck (9 alternating warm planks + seam grain!)
+    const plankCount = 9;
     const plankW = (LANE_HALF_W * 2) / plankCount;
     for (let i = 0; i < plankCount; i++) {
       const x0 = -LANE_HALF_W + i * plankW;
       const x1 = x0 + plankW;
-      const centerDist = Math.abs(i - 3) / 3;
-      const woodColor = i % 2 === 0 ? (centerDist < 0.4 ? 0xe5b16c : 0xd29754) : (centerDist < 0.4 ? 0xd99e59 : 0xc08242);
+      const centerDist = Math.abs(i - 4) / 4;
+      const isLight = i % 2 === 0;
+      const woodColor = isLight
+        ? centerDist < 0.45
+          ? pal.laneWoodLight
+          : pal.laneWoodDark
+        : centerDist < 0.45
+          ? pal.laneWoodDark
+          : pal.laneWoodDark;
       this.fillQuad(
         lg,
         [
@@ -675,22 +977,62 @@ export class BowlingScene extends Phaser.Scene {
           { x: x0, y: 64.5 },
         ],
         woodColor,
-        1,
+        isLight ? 1 : 0.9,
       );
+      // Crisp subtle maple board seam line
+      const s0 = this.project(x0, -8, 0.01);
+      const s1 = this.project(x0, 64, 0.01);
+      if (s0 && s1 && i > 0) {
+        lg.lineStyle(1, 0x3b2210, 0.16);
+        lg.lineBetween(s0.sx, s0.sy, s1.sx, s1.sy);
+      }
     }
 
-    // Glossy overhead neon light reflection bands on oiled maple lane
-    for (const sheenY of [8, 24, 42]) {
+    // Neon gutter rail color reflections along waxed maple outer edges
+    for (const side of [-1, 1]) {
+      const rx0 = side < 0 ? -LANE_HALF_W : LANE_HALF_W - 0.34;
+      const rx1 = side < 0 ? -LANE_HALF_W + 0.34 : LANE_HALF_W;
       this.fillQuad(
         lg,
         [
-          { x: -1.15, y: sheenY },
-          { x: 1.15, y: sheenY },
-          { x: 1.05, y: sheenY + 5.5 },
-          { x: -1.05, y: sheenY + 5.5 },
+          { x: rx0, y: 0 },
+          { x: rx1, y: 0 },
+          { x: rx1, y: 64 },
+          { x: rx0, y: 64 },
         ],
-        0xfff4d6,
-        0.12,
+        primaryAccent,
+        0.13,
+      );
+    }
+
+    // Glossy overhead oil-pattern light reflection bands on maple lane
+    for (const sheenY of [8, 22, 38, 52]) {
+      this.fillQuad(
+        lg,
+        [
+          { x: -1.18, y: sheenY },
+          { x: 1.18, y: sheenY },
+          { x: 1.08, y: sheenY + 5.2 },
+          { x: -1.08, y: sheenY + 5.2 },
+        ],
+        0xfff6de,
+        0.13,
+      );
+    }
+
+    // Wooden Pin-Pit Side Kickback Walls (left & right framing the pin deck)
+    for (const side of [-1, 1]) {
+      const kx = side * 2.48;
+      this.fillQuad(
+        lg,
+        [
+          { x: kx, y: 58.0, z: 0 },
+          { x: kx, y: 65.5, z: 0 },
+          { x: kx, y: 65.5, z: 3.1 },
+          { x: kx, y: 58.0, z: 2.2 },
+        ],
+        pal.panelInner,
+        0.94,
       );
     }
 
@@ -707,39 +1049,91 @@ export class BowlingScene extends Phaser.Scene {
       0.55,
     );
 
-    // Glowing Neon Gutter Rails (LED strips!)
+    // Glowing Dual-Layer Neon Gutter Rails (soft bloom + crisp LED filament)
     for (const railX of [-LANE_HALF_W, LANE_HALF_W]) {
       const p0 = this.project(railX, -8, 0.04);
       const p1 = this.project(railX, 64.5, 0.04);
       if (p0 && p1) {
-        lg.lineStyle(3, primaryAccent, 0.9);
+        lg.lineStyle(7, primaryAccent, 0.18);
+        lg.lineBetween(p0.sx, p0.sy, p1.sx, p1.sy);
+        lg.lineStyle(2.4, primaryAccent, 0.92);
         lg.lineBetween(p0.sx, p0.sy, p1.sx, p1.sy);
       }
     }
 
-    // Foul Line (glowing neon magenta)
+    // Foul Line (glowing neon accent)
     const fl0 = this.project(-LANE_HALF_W, 0, 0.02);
     const fl1 = this.project(LANE_HALF_W, 0, 0.02);
     if (fl0 && fl1) {
-      lg.lineStyle(4, secondaryAccent, 0.95);
+      lg.lineStyle(7, secondaryAccent, 0.24);
+      lg.lineBetween(fl0.sx, fl0.sy, fl1.sx, fl1.sy);
+      lg.lineStyle(3, secondaryAccent, 0.96);
       lg.lineBetween(fl0.sx, fl0.sy, fl1.sx, fl1.sy);
     }
 
-    // 7 Classic Bowling Aiming Arrows at y = 15 ft
+    // Approach & Range-Finder Dots (7 classic alignment dots at y = -2.5 & y = 7 ft)
+    for (const dotY of [-2.5, 7.0]) {
+      for (let i = -3; i <= 3; i++) {
+        const dp = this.project(i * 0.44, dotY, 0.02);
+        if (dp) {
+          lg.fillStyle(i === 0 ? secondaryAccent : 0x3b2313, i === 0 ? 0.85 : 0.7);
+          lg.fillCircle(dp.sx, dp.sy, Phaser.Math.Clamp(dp.scale * 0.04, 1.5, 4));
+        }
+      }
+    }
+
+    // 7 Classic Bowling Aiming Arrows at y = 15 ft (subtle pocket target accent on 2nd arrows!)
     for (let i = -3; i <= 3; i++) {
       const ax = i * 0.44;
       const ay = 15.0 + Math.abs(i) * 0.65;
+      const isPocketArrow = Math.abs(i) === 1;
       this.fillQuad(
         lg,
         [
-          { x: ax, y: ay + 1.1 },
-          { x: ax - 0.1, y: ay },
-          { x: ax + 0.1, y: ay },
+          { x: ax, y: ay + 1.15 },
+          { x: ax - 0.11, y: ay },
+          { x: ax + 0.11, y: ay },
         ],
-        0x3b2313,
-        0.85,
+        i === 0 ? 0x26140a : isPocketArrow ? 0x5c2b12 : 0x452915,
+        0.92,
       );
+      if (isPocketArrow) {
+        const pTip = this.project(ax, ay + 0.55, 0.03);
+        if (pTip) {
+          lg.fillStyle(pal.gold, 0.22);
+          lg.fillCircle(pTip.sx, pTip.sy, Phaser.Math.Clamp(pTip.scale * 0.12, 2, 7));
+        }
+      }
     }
+
+    // Glowing Hook-Break Trail Ribbon on the oiled maple lane behind the rolling ball!
+    if (this.ballTrail.length > 1) {
+      const activeId = state.active_player_id ?? state.last_roll?.player_id;
+      const activeSheet = state.sheets.find((s) => s.player_id === activeId);
+      const trailCol = hexToNum(activeSheet?.player_color, primaryAccent);
+      for (let i = 1; i < this.ballTrail.length; i++) {
+        const a = this.project(this.ballTrail[i - 1].x, this.ballTrail[i - 1].y, 0.05);
+        const b = this.project(this.ballTrail[i].x, this.ballTrail[i].y, 0.05);
+        if (a && b) {
+          const frac = i / this.ballTrail.length;
+          lg.lineStyle(1.5 + frac * 4.5, trailCol, frac * 0.52);
+          lg.lineBetween(a.sx, a.sy, b.sx, b.sy);
+        }
+      }
+    }
+
+    // Soft glowing pin-deck illumination pad
+    this.fillQuad(
+      lg,
+      [
+        { x: -1.7, y: 58.2 },
+        { x: 1.7, y: 58.2 },
+        { x: 1.7, y: 64.2 },
+        { x: -1.7, y: 64.2 },
+      ],
+      0xfff6e0,
+      0.14,
+    );
 
     // Dark Pin Pit Backwall & Overhead Neon Masking Signboard
     this.fillQuad(
@@ -754,7 +1148,7 @@ export class BowlingScene extends Phaser.Scene {
       1,
     );
 
-    // Masking Unit Neon Board above pins
+    // Masking Unit Neon Board above pins with Seasonal Theme Accents
     const mTL = this.project(-2.7, 62.5, 6.2);
     const mTR = this.project(2.7, 62.5, 6.2);
     const mBL = this.project(-2.7, 62.5, 3.1);
@@ -766,13 +1160,18 @@ export class BowlingScene extends Phaser.Scene {
         new Phaser.Geom.Point(mBR.sx, mBR.sy),
         new Phaser.Geom.Point(mBL.sx, mBL.sy),
       ];
-      lg.fillStyle(0x0c1633, 0.96);
+      lg.fillStyle(pal.panelBg, 0.96);
       lg.fillPoints(mPts, true, true);
-      lg.lineStyle(2.5, primaryAccent, 0.9);
+      lg.lineStyle(5, primaryAccent, 0.18);
+      lg.strokePoints(mPts, true, true);
+      lg.lineStyle(2.4, primaryAccent, 0.92);
       lg.strokePoints(mPts, true, true);
 
+      // Subtle seasonal neon motif bulbs along the top trim of the masking unit
+      this.drawMaskingSeasonalTrim(lg, mTL.sx, mTR.sx, mTL.sy + 5, pal);
+
       const mx = (mTL.sx + mTR.sx) * 0.5;
-      const my = (mTL.sy + mBL.sy) * 0.5;
+      const my = (mTL.sy + mBL.sy) * 0.5 + 3;
       const marqueeLabel =
         state.phase === 'ball_rolling' && this.activeRoll && this.resultFanfarePlayed
           ? this.activeRoll.is_strike
@@ -780,14 +1179,37 @@ export class BowlingScene extends Phaser.Scene {
             : this.activeRoll.is_spare
               ? '★ SPARE! ★'
               : `FRAME ${state.current_frame}`
-          : `LANE 01 • FRAME ${state.current_frame} / 10`;
+          : `LANE 01  •  FRAME ${state.current_frame} / 10`;
       this.marqueeText
         .setText(marqueeLabel)
+        .setColor(pal.primaryCss)
         .setPosition(mx, my)
         .setFontSize(Phaser.Math.Clamp(Math.round((mTR.sx - mTL.sx) * 0.068), 10, 18))
         .setVisible(true);
     } else {
       this.marqueeText.setVisible(false);
+    }
+
+    // Animated Pin-Setter Sweep Bar during roll_pause!
+    if (state.phase === 'roll_pause') {
+      const sweepZ = 1.65 + Math.sin(this.animTime * 4.5) * 0.85;
+      this.fillQuad(
+        lg,
+        [
+          { x: -2.2, y: 58.6, z: sweepZ },
+          { x: 2.2, y: 58.6, z: sweepZ },
+          { x: 2.2, y: 58.6, z: sweepZ + 0.42 },
+          { x: -2.2, y: 58.6, z: sweepZ + 0.42 },
+        ],
+        0x1e293b,
+        0.96,
+      );
+      const sbL = this.project(-2.15, 58.55, sweepZ + 0.21);
+      const sbR = this.project(2.15, 58.55, sweepZ + 0.21);
+      if (sbL && sbR) {
+        lg.lineStyle(2.2, pal.gold, 0.9);
+        lg.lineBetween(sbL.sx, sbL.sy, sbR.sx, sbR.sy);
+      }
     }
 
     // Live Curved Aim/Hook Preview Line on the lane when it's your turn!
@@ -867,79 +1289,205 @@ export class BowlingScene extends Phaser.Scene {
       });
     }
 
-    // 3C. Active Bowling Ball
+    // 3C. Active Rolling Bowling Ball (with accurate ▽ 3-hole spherical projection + lane reflection!)
+    const activeId = state.active_player_id ?? state.last_roll?.player_id;
+    const activeSheet = state.sheets.find((s) => s.player_id === activeId);
+    const activeMember = this.members.find((m) => m.id === activeId);
+    const ballColor = hexToNum(activeMember?.color ?? activeSheet?.player_color, pal.primary);
+
     if (this.ballPos.visible) {
-      const ballRadiusFt = 0.37;
+      const ballRadiusFt = 0.38;
       const bGround = this.project(this.ballPos.x, this.ballPos.y, 0);
       const bCenter = this.project(this.ballPos.x, this.ballPos.y, ballRadiusFt);
       if (bCenter) {
-        const activeId = state.active_player_id ?? state.last_roll?.player_id;
-        const activeSheet = state.sheets.find((s) => s.player_id === activeId);
-        const ballColor = hexToNum(activeSheet?.player_color, 0x38f9ff);
+        const hookTilt = this.activeRoll?.spin ?? 0;
+        const rollAngle = this.ballPos.y * 1.45;
         renderQueue.push({
           depth: bCenter.fwd,
           draw: () => {
-            const r = Phaser.Math.Clamp(bCenter.scale * ballRadiusFt, 4.5, 24);
-            if (bGround) {
-              wg.fillStyle(0x040712, 0.46);
-              wg.fillEllipse(bGround.sx, bGround.sy + 1, r * 2.1, r * 0.72);
-            }
-            // 3D Shaded Glossy Neon Bowling Ball (base + dark underside crescent + bright specular gloss)
-            const darkBall =
-              ((Math.round(((ballColor >> 16) & 0xff) * 0.55) & 0xff) << 16) |
-              ((Math.round(((ballColor >> 8) & 0xff) * 0.55) & 0xff) << 8) |
-              (Math.round((ballColor & 0xff) * 0.55) & 0xff);
-            wg.fillStyle(darkBall, 1);
-            wg.fillCircle(bCenter.sx, bCenter.sy, r);
-            wg.fillStyle(ballColor, 1);
-            wg.fillCircle(bCenter.sx - r * 0.14, bCenter.sy - r * 0.14, r * 0.88);
-            wg.lineStyle(1.6, 0x050a18, 0.85);
-            wg.strokeCircle(bCenter.sx, bCenter.sy, r);
-            // Rotating finger holes + crisp glossy specular highlight
-            const sx = Math.sin(this.ballPos.spinAngle) * r * 0.42;
-            const sy = Math.cos(this.ballPos.spinAngle) * r * 0.32;
-            wg.fillStyle(0xffffff, 0.72);
-            wg.fillEllipse(bCenter.sx - r * 0.3, bCenter.sy - r * 0.34, r * 0.48, r * 0.28);
-            wg.fillStyle(0x081124, 0.78);
-            wg.fillCircle(bCenter.sx + sx, bCenter.sy + sy, Math.max(1.5, r * 0.13));
-            wg.fillCircle(bCenter.sx + sx + r * 0.18, bCenter.sy + sy - r * 0.08, Math.max(1.2, r * 0.1));
+            const r = Phaser.Math.Clamp(bCenter.scale * ballRadiusFt, 5, 25);
+            this.drawBowlingBall3D(
+              wg,
+              bCenter.sx,
+              bCenter.sy,
+              r,
+              ballColor,
+              rollAngle,
+              hookTilt,
+              bGround?.sy ?? bCenter.sy + r,
+            );
           },
         });
       }
     }
 
-    // 3D. Visible Animated Bowler on the Approach (compact stance so all 10 pins stay clear!)
+    // 3D. Fluid 3D-Shaded Bowler on Approach (holds the 3-hole ball in-hand, backswings, lunges & releases!)
+    const isRolling = state.phase === 'ball_rolling' && this.activeRoll !== null;
+    const approachFrac = isRolling
+      ? Phaser.Math.Clamp(this.rollElapsed / RELEASE_DELAY, 0, 1)
+      : 0;
     const bowlerX =
-      state.phase === 'ball_rolling' && this.activeRoll
-        ? this.activeRoll.lane_x * 1.48 - 0.65
-        : (this.isMyTurn() ? this.laneX * 1.48 : 0) - 0.65;
-    const bowlerY =
-      state.phase === 'ball_rolling' && this.activeRoll
-        ? Phaser.Math.Linear(-4.0, -1.4, Phaser.Math.Clamp(this.rollElapsed / RELEASE_DELAY, 0, 1))
-        : -4.0;
+      (isRolling && this.activeRoll
+        ? this.activeRoll.lane_x * 1.48
+        : this.isMyTurn()
+          ? this.laneX * 1.48
+          : 0) - 0.34;
+    const bowlerY = isRolling ? Phaser.Math.Linear(-3.6, -0.75, approachFrac) : -3.6;
+
     const bFeet = this.project(bowlerX, bowlerY, 0);
-    const bHead = this.project(bowlerX, bowlerY, 3.6);
+    const bHead = this.project(bowlerX, bowlerY, 3.85);
     if (bFeet && bHead) {
-      const hPx = Math.max(20, bFeet.sy - bHead.sy);
-      const activeId = state.active_player_id ?? state.last_roll?.player_id;
-      const activeSheet = state.sheets.find((s) => s.player_id === activeId);
-      const shirtColor = hexToNum(activeSheet?.player_color, 0x38f9ff);
-      const releaseP =
-        state.phase === 'ball_rolling'
-          ? Phaser.Math.Clamp(this.rollElapsed / (RELEASE_DELAY + 0.22), 0, 1)
-          : this.stage === 'spin'
-            ? -0.6
-            : 0;
+      const hPx = Math.max(24, bFeet.sy - bHead.sy);
+      const shirtColor = ballColor;
+      const skinColor = hexToNum(activeMember?.skin_tone, 0xe5b28f);
+      const hatStyle = activeMember?.hat_style ?? 'none';
+
+      // Pose phase: 0 = address (holding ball), -0.35 = push-away, -1.0 = full backswing, 0..+1 = lunge & follow-through
+      let posePhase = 0;
+      let holdingBall = !isRolling || this.rollElapsed < RELEASE_DELAY;
+      if (isRolling) {
+        if (this.rollElapsed < RELEASE_DELAY) {
+          posePhase = Phaser.Math.Linear(-0.95, 0.15, approachFrac);
+        } else {
+          const post = Phaser.Math.Clamp((this.rollElapsed - RELEASE_DELAY) / 0.35, 0, 1);
+          posePhase = Phaser.Math.Linear(0.15, 1.0, 1 - Math.pow(1 - post, 2));
+          holdingBall = false;
+        }
+      } else if (this.stage === 'power') {
+        posePhase = -0.35;
+      } else if (this.stage === 'spin') {
+        posePhase = -0.95;
+      }
+
       renderQueue.push({
         depth: bFeet.fwd,
-        draw: () => this.drawBowler3D(wg, bFeet.sx, bFeet.sy, hPx, shirtColor, releaseP),
+        draw: () =>
+          this.drawBowler3D(
+            wg,
+            bFeet.sx,
+            bFeet.sy,
+            hPx,
+            shirtColor,
+            skinColor,
+            hatStyle,
+            posePhase,
+            holdingBall,
+          ),
       });
     }
 
     renderQueue.sort((a, b) => b.depth - a.depth);
     for (const item of renderQueue) item.draw();
+
+    // Subtle celebration starburst behind Strike / Spare callout!
+    if (this.calloutText.visible && this.activeRoll && (this.activeRoll.is_strike || this.activeRoll.is_spare)) {
+      const cx = this.calloutText.x;
+      const cy = this.calloutText.y;
+      const burstCol = this.activeRoll.is_strike ? pal.gold : pal.green;
+      const rays = 12;
+      for (let i = 0; i < rays; i++) {
+        const a = (i / rays) * Math.PI * 2 + this.animTime * 1.4;
+        const rIn = 46;
+        const rOut = 92 + Math.sin(this.animTime * 8 + i) * 14;
+        wg.lineStyle(3, burstCol, 0.24);
+        wg.lineBetween(cx + Math.cos(a) * rIn, cy + Math.sin(a) * rIn * 0.48, cx + Math.cos(a) * rOut, cy + Math.sin(a) * rOut * 0.48);
+      }
+    }
   }
 
+  /**
+   * Renders a glossy 3D shaded bowling ball with accurate 3-hole inverted-triangle (▽) finger grip
+   * (2 smaller finger holes on top, 1 slightly larger thumb hole centered below) rotating naturally
+   * across the front hemisphere of the sphere, plus a soft maple-lane reflection underneath.
+   */
+  private drawBowlingBall3D(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    r: number,
+    ballColor: number,
+    rollAngle: number,
+    hookTilt: number,
+    groundY: number,
+  ): void {
+    // 1. Soft waxed-maple reflection & ground contact shadow
+    g.fillStyle(ballColor, 0.16);
+    g.fillEllipse(cx, groundY + r * 0.28, r * 1.6, r * 0.42);
+    g.fillStyle(0x040712, 0.48);
+    g.fillEllipse(cx + r * 0.08, groundY + 1.5, r * 2.05, r * 0.65);
+
+    // 2. 3D Shaded Sphere Body (deep shadow rim -> main pearl finish -> upper-left specular highlight)
+    const rCh = (ballColor >> 16) & 0xff;
+    const gCh = (ballColor >> 8) & 0xff;
+    const bCh = ballColor & 0xff;
+    const deepBall =
+      ((Math.round(rCh * 0.42) & 0xff) << 16) |
+      ((Math.round(gCh * 0.42) & 0xff) << 8) |
+      (Math.round(bCh * 0.42) & 0xff);
+    const brightBall =
+      ((Math.min(255, Math.round(rCh * 1.24)) & 0xff) << 16) |
+      ((Math.min(255, Math.round(gCh * 1.24)) & 0xff) << 8) |
+      (Math.min(255, Math.round(bCh * 1.24)) & 0xff);
+
+    g.fillStyle(deepBall, 1);
+    g.fillCircle(cx, cy, r);
+    g.fillStyle(ballColor, 1);
+    g.fillCircle(cx - r * 0.1, cy - r * 0.12, r * 0.89);
+    g.fillStyle(brightBall, 0.42);
+    g.fillCircle(cx - r * 0.22, cy - r * 0.24, r * 0.56);
+
+    // Crisp specular light gleam
+    g.fillStyle(0xffffff, 0.72);
+    g.fillEllipse(cx - r * 0.34, cy - r * 0.36, r * 0.44, r * 0.24);
+
+    // 3. Accurate 3-Hole Inverted-Triangle Grip (▽): 2 top finger holes + 1 centered bottom thumb hole
+    const holes: ReadonlyArray<{ x: number; y: number; z: number; rad: number }> = [
+      { x: -0.22, y: -0.24, z: 0.946, rad: 0.115 }, // left finger (top-left)
+      { x: 0.22, y: -0.24, z: 0.946, rad: 0.115 },  // right finger (top-right)
+      { x: 0.0, y: 0.24, z: 0.97, rad: 0.145 },     // thumb hole (bottom-center, slightly larger)
+    ];
+
+    const cRoll = Math.cos(rollAngle);
+    const sRoll = Math.sin(rollAngle);
+    const tilt = hookTilt * 0.48;
+    const cTilt = Math.cos(tilt);
+    const sTilt = Math.sin(tilt);
+
+    for (const h of holes) {
+      // Pitch forward around X-axis as ball rolls toward the pins (top goes forward/away, bottom comes up!)
+      const rx0 = h.x;
+      const ry0 = h.y * cRoll + h.z * sRoll;
+      const rz0 = -h.y * sRoll + h.z * cRoll;
+
+      // Subtle hook-axis roll around Z
+      const px = rx0 * cTilt - ry0 * sTilt;
+      const py = rx0 * sTilt + ry0 * cTilt;
+      const pz = rz0;
+
+      // Only draw when on the camera-facing front hemisphere
+      if (pz <= 0.06) continue;
+
+      const hx = cx + px * r * 0.84;
+      const hy = cy + py * r * 0.84;
+      const hr = Math.max(1.3, r * h.rad);
+      const foreshorten = Phaser.Math.Clamp(pz, 0.28, 1);
+
+      // Subtle drilled-edge bevel + deep dark core
+      g.fillStyle(0x030712, Math.min(0.95, 0.4 + pz * 0.55));
+      g.fillEllipse(hx, hy, hr * 2 * (0.65 + 0.35 * foreshorten), hr * 2 * foreshorten);
+      g.lineStyle(0.8, 0xffffff, 0.22 * pz);
+      g.strokeEllipse(hx, hy, hr * 2 * (0.65 + 0.35 * foreshorten), hr * 2 * foreshorten);
+    }
+
+    // Crisp outer rim definition
+    g.lineStyle(1.4, 0x050a18, 0.82);
+    g.strokeCircle(cx, cy, r);
+  }
+
+  /**
+   * Sculpted classic hourglass bowling pin with maple-lane reflection when standing,
+   * and full rotated/tumbling hourglass silhouette (no stick lines!) when knocked!
+   */
   private drawPin3D(
     g: Phaser.GameObjects.Graphics,
     sx: number,
@@ -948,107 +1496,258 @@ export class BowlingScene extends Phaser.Scene {
     fallFrac: number,
     fallAngle: number,
   ): void {
-    const w = h * 0.34;
-    if (fallFrac <= 0.01) {
-      // 3D Cylindrical Shaded Classic Bowling Pin (cast shadow + dark side + lit highlight + twin red rings)
-      g.fillStyle(0x040812, 0.42);
-      g.fillEllipse(sx + w * 0.18, sy + 1.5, w * 1.55, w * 0.52);
-      // Shaded right edge + bright ivory body
-      g.fillStyle(0xc8d4e8, 1);
-      g.fillEllipse(sx + w * 0.06, sy - h * 0.34, w * 1.06, h * 0.68);
-      g.fillStyle(0xf8fbff, 1);
-      g.fillEllipse(sx - w * 0.06, sy - h * 0.35, w * 0.86, h * 0.65);
-      // Specular vertical rim highlight
-      g.fillStyle(0xffffff, 0.9);
-      g.fillRect(sx - w * 0.26, sy - h * 0.52, Math.max(1.2, w * 0.14), h * 0.34);
-      // Neck & head with subtle right-side shadow
-      g.fillStyle(0xc8d4e8, 1);
-      g.fillRect(sx - w * 0.22, sy - h * 0.85, w * 0.44, h * 0.35);
-      g.fillStyle(0xf8fbff, 1);
-      g.fillRect(sx - w * 0.22, sy - h * 0.85, w * 0.28, h * 0.35);
-      g.fillCircle(sx, sy - h * 0.88, w * 0.34);
-      // Classic neon red stripes around neck
-      g.fillStyle(0xff2e55, 1);
-      g.fillRect(sx - w * 0.26, sy - h * 0.72, w * 0.52, Math.max(1.5, h * 0.06));
-      g.fillRect(sx - w * 0.26, sy - h * 0.62, w * 0.52, Math.max(1.5, h * 0.05));
-    } else {
-      // Tumbling knocked pin!
-      const tilt = fallFrac * (Math.PI * 0.52);
-      const dir = Math.cos(fallAngle) >= 0 ? 1 : -1;
-      const tipX = sx + Math.sin(tilt) * h * 0.85 * dir;
-      const tipY = sy - Math.cos(tilt) * h * 0.85;
-      const alpha = Math.max(0.25, 1 - fallFrac * 0.35);
-      g.lineStyle(Math.max(2.5, w * 0.7), 0xf8fbff, alpha);
-      g.lineBetween(sx, sy, tipX, tipY);
-      g.lineStyle(Math.max(2, w * 0.5), 0xff2e55, alpha);
-      g.lineBetween(
-        Phaser.Math.Linear(sx, tipX, 0.65),
-        Phaser.Math.Linear(sy, tipY, 0.65),
-        Phaser.Math.Linear(sx, tipX, 0.78),
-        Phaser.Math.Linear(sy, tipY, 0.78),
+    const w = h * 0.36;
+
+    // Helper to transform local pin-space (lx, ly) where (0, 0) = base center, (0, -h) = crown
+    // into rotated screen coords for tumbling knockdown!
+    const dir = Math.cos(fallAngle) >= 0 ? 1 : -1;
+    const tilt = fallFrac <= 0.01 ? 0 : fallFrac * (Math.PI * 0.62) * dir;
+    const hopY = fallFrac <= 0.01 ? 0 : Math.sin(fallFrac * Math.PI) * h * 0.42;
+    const pivotX = sx;
+    const pivotY = sy - h * 0.38 - hopY;
+    const cT = Math.cos(tilt);
+    const sT = Math.sin(tilt);
+    const alpha = fallFrac <= 0.01 ? 1 : Math.max(0.28, 1 - fallFrac * 0.32);
+
+    const toPt = (lx: number, lyFromBase: number): Phaser.Geom.Point => {
+      const relY = lyFromBase + h * 0.38; // relative to pivot
+      return new Phaser.Geom.Point(
+        pivotX + lx * cT - relY * sT,
+        pivotY + lx * sT + relY * cT,
       );
+    };
+
+    // 1. Subtle waxed-maple lane reflection + contact shadow when standing
+    if (fallFrac <= 0.01) {
+      g.fillStyle(0xf8fbff, 0.085);
+      g.fillEllipse(sx, sy + h * 0.16, w * 0.9, h * 0.28);
+      g.fillStyle(0x040812, 0.42);
+      g.fillEllipse(sx + w * 0.15, sy + 1.5, w * 1.45, w * 0.45);
+    } else {
+      g.fillStyle(0x040812, 0.24 * alpha);
+      g.fillEllipse(sx, sy + 2, w * 1.6, w * 0.45);
+    }
+
+    // 2. Sculpted Hourglass Pin Silhouette (Right shadow half + Left sunlit ivory half)
+    const profileRight: Array<[number, number]> = [
+      [0, 0],
+      [w * 0.34, 0],
+      [w * 0.5, -h * 0.26],
+      [w * 0.44, -h * 0.48],
+      [w * 0.22, -h * 0.68],
+      [w * 0.28, -h * 0.86],
+      [w * 0.2, -h * 0.97],
+      [0, -h],
+    ];
+    const profileLeft: Array<[number, number]> = [
+      [0, 0],
+      [-w * 0.34, 0],
+      [-w * 0.5, -h * 0.26],
+      [-w * 0.44, -h * 0.48],
+      [-w * 0.22, -h * 0.68],
+      [-w * 0.28, -h * 0.86],
+      [-w * 0.2, -h * 0.97],
+      [0, -h],
+    ];
+
+    g.fillStyle(0xc5d2e8, alpha);
+    g.fillPoints(profileRight.map(([lx, ly]) => toPt(lx, ly)), true, true);
+    g.fillStyle(0xf8fbff, alpha);
+    g.fillPoints(profileLeft.map(([lx, ly]) => toPt(lx, ly)), true, true);
+
+    // Specular highlight ridge down sunlit side
+    const sp0 = toPt(-w * 0.24, -h * 0.22);
+    const sp1 = toPt(-w * 0.18, -h * 0.52);
+    g.lineStyle(Math.max(1.1, w * 0.14), 0xffffff, 0.85 * alpha);
+    g.lineBetween(sp0.x, sp0.y, sp1.x, sp1.y);
+
+    // Classic twin crimson neck stripes (rotated seamlessly with the tumbling pin!)
+    for (const bandY of [-h * 0.66, -h * 0.74]) {
+      const bL = toPt(-w * 0.25, bandY);
+      const bR = toPt(w * 0.25, bandY);
+      g.lineStyle(Math.max(1.5, h * 0.055), 0xff2e55, alpha);
+      g.lineBetween(bL.x, bL.y, bR.x, bR.y);
     }
   }
 
+  private drawMaskingSeasonalTrim(
+    g: Phaser.GameObjects.Graphics,
+    xLeft: number,
+    xRight: number,
+    y: number,
+    pal: PhaserThemePalette,
+  ): void {
+    const count = 9;
+    const span = xRight - xLeft - 18;
+    if (span < 40) return;
+    for (let i = 0; i < count; i++) {
+      const bx = xLeft + 9 + (i / (count - 1)) * span;
+      const pulse = 0.55 + 0.45 * Math.sin(this.animTime * 4 + i * 0.8);
+      const col =
+        i % 3 === 0 ? pal.primary : i % 3 === 1 ? pal.secondary : pal.gold;
+      g.fillStyle(col, pulse * 0.35);
+      g.fillCircle(bx, y, 5);
+      g.fillStyle(col, 0.92);
+      g.fillCircle(bx, y, 2.2);
+    }
+  }
+
+  /**
+   * Fluid 3D-shaded retro bowler with athletic lunge posture, holding the 3-hole ball
+   * in-hand during address & backswing, then stepping into a pro follow-through!
+   */
   private drawBowler3D(
     g: Phaser.GameObjects.Graphics,
     feetX: number,
     feetY: number,
     h: number,
     shirtColor: number,
-    releaseP: number,
+    skinColor: number,
+    hatStyle: string,
+    posePhase: number,
+    holdingBall: boolean,
   ): void {
     const u = h / 100;
-    const kneeBend = releaseP > 0 ? Math.sin(releaseP * Math.PI) * 8 * u : 0;
+    const rCh = (shirtColor >> 16) & 0xff;
+    const gCh = (shirtColor >> 8) & 0xff;
+    const bCh = shirtColor & 0xff;
+    const shirtDark =
+      ((Math.round(rCh * 0.64) & 0xff) << 16) |
+      ((Math.round(gCh * 0.64) & 0xff) << 8) |
+      (Math.round(bCh * 0.64) & 0xff);
+    const shirtLight =
+      ((Math.min(255, Math.round(rCh * 1.24)) & 0xff) << 16) |
+      ((Math.min(255, Math.round(gCh * 1.24)) & 0xff) << 8) |
+      (Math.min(255, Math.round(bCh * 1.24)) & 0xff);
+
+    const lunge = posePhase > 0 ? Math.sin(Math.min(1, posePhase) * Math.PI * 0.65) : 0;
+    const backCoil = posePhase < 0 ? Math.min(1, -posePhase) : 0;
+    const kneeBend = (lunge * 10 + backCoil * 4) * u;
 
     // Ground shadow
-    g.fillStyle(0x040814, 0.45);
-    g.fillEllipse(feetX + 4 * u, feetY + 2 * u, 40 * u, 11 * u);
+    g.fillStyle(0x040814, 0.48);
+    g.fillEllipse(feetX + 4 * u, feetY + 2 * u, 44 * u, 12 * u);
 
-    // Classic two-tone retro bowling shoes
-    g.fillStyle(0xff2e88, 1);
-    g.fillRoundedRect(feetX - 14 * u, feetY - 5 * u, 12 * u, 6 * u, 2 * u);
-    g.fillStyle(0x38f9ff, 1);
-    g.fillRoundedRect(feetX + 4 * u, feetY - 5 * u, 12 * u, 6 * u, 2 * u);
+    // Athletic Staggered Legs & Two-Tone Retro Bowling Shoes
+    const leftFootX = feetX - 9 * u;
+    const leftFootY = feetY - 2 * u;
+    const rightFootX = feetX + 10 * u - lunge * 16 * u; // trail leg sweeps gracefully behind on lunge!
+    const rightFootY = feetY + 2 * u + lunge * 4 * u;
 
-    // Legs
-    const hipY = feetY - 40 * u + kneeBend;
-    g.lineStyle(9 * u, 0x1a2644, 1);
-    g.lineBetween(feetX - 8 * u, feetY - 4 * u, feetX - 5 * u, hipY);
-    g.lineBetween(feetX + 10 * u, feetY - 4 * u, feetX + 6 * u, hipY);
+    const hipX = feetX + backCoil * 2 * u;
+    const hipY = feetY - 39 * u + kneeBend;
 
-    // 80s Bowling Shirt with retro contrast collar & vertical racing stripe
-    const shoulderY = hipY - 30 * u;
+    const leftKneeX = leftFootX - 2 * u;
+    const leftKneeY = (leftFootY + hipY) * 0.52;
+    const rightKneeX = rightFootX + 2 * u;
+    const rightKneeY = (rightFootY + hipY) * 0.54;
+
+    // Trail (right) leg
+    g.lineStyle(8.5 * u, 0x131d36, 1);
+    g.lineBetween(rightFootX, rightFootY - 2 * u, rightKneeX, rightKneeY);
+    g.lineBetween(rightKneeX, rightKneeY, hipX + 5 * u, hipY);
+    g.fillStyle(0x36e8ff, 1);
+    g.fillRoundedRect(rightFootX - 6 * u, rightFootY - 5 * u, 13 * u, 6 * u, 2.5 * u);
+
+    // Lead (left) slide leg
+    g.lineStyle(9.2 * u, 0x1e2c4f, 1);
+    g.lineBetween(leftFootX, leftFootY - 2 * u, leftKneeX, leftKneeY);
+    g.lineBetween(leftKneeX, leftKneeY, hipX - 5 * u, hipY);
+    g.fillStyle(0xff4fd8, 1);
+    g.fillRoundedRect(leftFootX - 6 * u, leftFootY - 5 * u, 13 * u, 6 * u, 2.5 * u);
+    g.fillStyle(0xf8fbff, 0.9);
+    g.fillRect(leftFootX - 4 * u, leftFootY - 1.5 * u, 9 * u, 2 * u);
+
+    // 3D Shaded 80s Bowling Shirt (sunlit left half + shadowed right half + contrast piping)
+    const shoulderX = hipX + (backCoil * 3 - lunge * 2) * u;
+    const shoulderY = hipY - 30 * u + lunge * 3 * u;
+
+    // Left lit torso half
     g.fillStyle(shirtColor, 1);
     g.beginPath();
-    g.moveTo(feetX - 11 * u, hipY);
-    g.lineTo(feetX + 11 * u, hipY);
-    g.lineTo(feetX + 15 * u, shoulderY);
-    g.lineTo(feetX - 15 * u, shoulderY);
+    g.moveTo(hipX - 11 * u, hipY);
+    g.lineTo(hipX + 1 * u, hipY);
+    g.lineTo(shoulderX + 1 * u, shoulderY);
+    g.lineTo(shoulderX - 15 * u, shoulderY + 1 * u);
     g.closePath();
     g.fillPath();
 
-    g.fillStyle(0xffffff, 0.85);
-    g.fillRect(feetX - 2.5 * u, shoulderY + 2 * u, 5 * u, 26 * u);
+    // Right shaded torso half
+    g.fillStyle(shirtDark, 1);
+    g.beginPath();
+    g.moveTo(hipX + 1 * u, hipY);
+    g.lineTo(hipX + 11 * u, hipY);
+    g.lineTo(shoulderX + 15 * u, shoulderY + 1 * u);
+    g.lineTo(shoulderX + 1 * u, shoulderY);
+    g.closePath();
+    g.fillPath();
 
-    // Head
+    // Specular shoulder ridge + classic white vertical bowling-shirt stripe
+    g.lineStyle(2.2 * u, shirtLight, 0.8);
+    g.lineBetween(shoulderX - 14 * u, shoulderY + 1 * u, shoulderX + 12 * u, shoulderY + 1 * u);
+    g.fillStyle(0xffffff, 0.9);
+    g.fillRect(shoulderX - 2.4 * u, shoulderY + 2 * u, 4.8 * u, 26 * u);
+
+    // Head & Customized Lobby Hat
+    const headX = shoulderX;
     const headY = shoulderY - 10 * u;
-    g.fillStyle(0xe5b28f, 1);
-    g.fillCircle(feetX, headY, 9 * u);
-    g.fillStyle(0x1f1726, 1);
-    g.fillEllipse(feetX, headY - 4 * u, 18 * u, 10 * u);
+    g.fillStyle(skinColor, 1);
+    g.fillCircle(headX, headY, 9 * u);
+    if (hatStyle === 'cap') {
+      g.fillStyle(shirtColor, 1);
+      g.fillEllipse(headX, headY - 4 * u, 19 * u, 11 * u);
+      g.fillStyle(0xf8fbff, 0.95);
+      g.fillRect(headX - 8 * u, headY - 3 * u, 16 * u, 2.8 * u);
+    } else if (hatStyle === 'visor') {
+      g.fillStyle(0x1f1726, 1);
+      g.fillEllipse(headX, headY - 4.5 * u, 18 * u, 10 * u);
+      g.fillStyle(shirtColor, 1);
+      g.fillRect(headX - 10 * u, headY - 3.5 * u, 20 * u, 3.2 * u);
+    } else if (hatStyle === 'beanie') {
+      g.fillStyle(shirtColor, 1);
+      g.fillEllipse(headX, headY - 5 * u, 19 * u, 12 * u);
+      g.fillStyle(0xffffff, 0.95);
+      g.fillCircle(headX, headY - 12 * u, 3.4 * u);
+    } else {
+      g.fillStyle(0x1f1726, 1);
+      g.fillEllipse(headX, headY - 4 * u, 18 * u, 10 * u);
+    }
 
-    // Bowling arm swing (backswing -> forward follow-through!)
-    const armSwingY =
-      releaseP < 0
-        ? shoulderY + 12 * u // backswing
-        : releaseP > 0
-          ? Phaser.Math.Linear(shoulderY + 28 * u, shoulderY - 14 * u, releaseP)
-          : shoulderY + 26 * u;
+    // Left Counterbalance Arm (extends out cleanly for balance during backswing & lunge!)
+    const balOut = (16 + (backCoil + lunge) * 14) * u;
+    const balDrop = (22 - (backCoil + lunge) * 10) * u;
     g.lineStyle(5 * u, shirtColor, 1);
-    g.lineBetween(feetX + 13 * u, shoulderY + 4 * u, feetX + 20 * u, armSwingY);
-    g.lineStyle(4.5 * u, shirtColor, 1);
-    g.lineBetween(feetX - 13 * u, shoulderY + 4 * u, feetX - 20 * u, shoulderY + 22 * u);
+    g.lineBetween(shoulderX - 13 * u, shoulderY + 4 * u, shoulderX - balOut * 0.65, shoulderY + balDrop * 0.55);
+    g.lineStyle(4 * u, skinColor, 1);
+    g.lineBetween(shoulderX - balOut * 0.65, shoulderY + balDrop * 0.55, shoulderX - balOut, shoulderY + balDrop);
+
+    // Right Bowling Arm (Address -> Backswing -> Foul-Line Release -> High Pro Follow-Through!)
+    let handX = shoulderX + 17 * u;
+    let handY = shoulderY + 24 * u;
+    if (posePhase < 0) {
+      // Swings back & slightly outward on backswing
+      handX = shoulderX + (17 + backCoil * 10) * u;
+      handY = shoulderY + (24 - backCoil * 18) * u;
+    } else if (posePhase > 0) {
+      // Sweeps down to foul line then rises cleanly up into high follow-through!
+      handX = shoulderX + (17 - posePhase * 6) * u;
+      handY = shoulderY + Phaser.Math.Linear(30, -18, posePhase) * u;
+    }
+
+    const elbowX = Phaser.Math.Linear(shoulderX + 13 * u, handX, 0.5) + 3 * u;
+    const elbowY = Phaser.Math.Linear(shoulderY + 4 * u, handY, 0.5) + 2 * u;
+    g.lineStyle(5.4 * u, shirtDark, 1);
+    g.lineBetween(shoulderX + 13 * u, shoulderY + 4 * u, elbowX, elbowY);
+    g.lineStyle(4.2 * u, skinColor, 1);
+    g.lineBetween(elbowX, elbowY, handX, handY);
+
+    // Render the accurate ▽ 3-hole bowling ball RIGHT IN THE BOWLER'S HAND before release!
+    if (holdingBall) {
+      const ballR = Phaser.Math.Clamp(13.5 * u, 9, 22);
+      const bx = handX + 2 * u;
+      const by = handY + ballR * 0.35;
+      this.drawBowlingBall3D(g, bx, by, ballR, shirtColor, -0.35 + backCoil * 0.85, 0, feetY + 1);
+    }
   }
 
   // ============================================================================
@@ -1058,120 +1757,165 @@ export class BowlingScene extends Phaser.Scene {
   private drawMeterHud(): void {
     const g = this.meterGfx;
     g.clear();
+    const pal = getTheme(this.themeId).phaser;
 
-    const panelW = 368;
-    const panelH = 186;
-    const barW = 320;
-    const barH = 15;
+    const panelW = 408;
+    const panelH = 224;
+    const barW = 360;
+    const barH = 18;
     const barX = -barW / 2;
 
-    const borderCol =
-      this.stage === 'position' ? 0x38f9ff : this.stage === 'power' ? 0x4dff88 : 0xff2e88;
+    const isPos = this.stage === 'position';
+    const isPower = this.stage === 'power';
+    const isSpin = this.stage === 'spin';
 
-    g.fillStyle(0x060d1f, 0.92);
-    g.fillRoundedRect(-panelW / 2, -panelH / 2 - 4, panelW, panelH, 14);
-    g.lineStyle(2, borderCol, 0.92);
-    g.strokeRoundedRect(-panelW / 2, -panelH / 2 - 4, panelW, panelH, 14);
+    const borderCol = isPos ? pal.primary : isPower ? pal.green : pal.secondary;
+    drawArcadeBezel(g, -panelW / 2, -panelH / 2 - 4, panelW, panelH, borderCol, pal, 14, true);
 
-    // 1. LANE POSITION BAR
-    const posY = -44;
-    g.fillStyle(0x152547, 1);
-    g.fillRoundedRect(barX, posY, barW, barH, 5);
-    g.lineStyle(1.5, 0xffd93d, 0.65);
-    g.lineBetween(0, posY - 2, 0, posY + barH + 2);
-    const posNeedleX = this.laneX * (barW / 2 - 6);
-    g.fillStyle(this.stage === 'position' ? 0x38f9ff : 0x93a9d1, 1);
-    g.fillRect(posNeedleX - 3.5, posY - 3, 7, barH + 6);
+    // Header separator
+    g.lineStyle(1, 0xffffff, 0.08);
+    g.lineBetween(barX, -82, barX + barW, -82);
 
-    // 2. STRENGTH BAR
-    const pwrVal = this.stage === 'power' ? this.evalPower() : this.stage === 'position' ? 0.5 : this.lockedPower;
-    const pwrY = 0;
-    g.fillStyle(0x152547, 1);
-    g.fillRoundedRect(barX, pwrY, barW, barH, 5);
-    const pwrCol = pwrVal > 0.85 ? 0xff4d6d : pwrVal > 0.6 ? 0x4dff88 : 0x38f9ff;
-    g.fillStyle(pwrCol, this.stage === 'position' ? 0.35 : 0.92);
-    g.fillRoundedRect(barX + 2, pwrY + 2, Math.max(4, (barW - 4) * pwrVal), barH - 4, 4);
-    g.fillStyle(0xffffff, this.stage === 'power' ? 1 : 0.55);
-    g.fillRect(barX + barW * pwrVal - 2.5, pwrY - 3, 5, barH + 6);
+    if (this.lockFlash > 0.02) {
+      g.fillStyle(pal.gold, this.lockFlash * 0.14);
+      g.fillRoundedRect(-panelW / 2 + 3, -panelH / 2 - 1, panelW - 6, panelH - 6, 12);
+    }
 
-    // 3. SPIN / HOOK BAR
-    const spinVal = this.stage === 'spin' ? this.evalSpin() : this.stage === 'submitted' ? this.lockedSpin : 0;
-    const spinY = 44;
-    g.fillStyle(0x152547, 1);
-    g.fillRoundedRect(barX, spinY, barW, barH, 5);
-    g.fillStyle(0x4dff88, 0.25);
-    g.fillRect(-18, spinY + 2, 36, barH - 4);
-    g.lineStyle(1.5, 0xffd93d, 0.85);
-    g.lineBetween(0, spinY - 3, 0, spinY + barH + 3);
-    const spinNeedleX = spinVal * (barW / 2 - 6);
-    g.fillStyle(this.stage === 'spin' ? 0xff2e88 : 0x93a9d1, 1);
-    g.fillRect(spinNeedleX - 3.5, spinY - 3, 7, barH + 6);
+    // 1. LANE POSITION RAIL (with 7 lane-arrow alignment ticks)
+    drawCenterZeroMeter(g, {
+      x: barX,
+      y: -55,
+      w: barW,
+      h: barH,
+      value: this.laneX,
+      active: isPos,
+      locked: !isPos,
+      palette: pal,
+      needleColor: pal.primary,
+      centerZoneFrac: 0.14,
+      ticks: 7,
+    });
 
-    // Labels
+    // 2. BALL SPEED / STRENGTH (segmented LED meter with green strike sweet-spot)
+    const pwrVal = isPower ? this.evalPower() : isPos ? 0.5 : this.lockedPower;
+    drawSegmentedMeter(g, {
+      x: barX,
+      y: -1,
+      w: barW,
+      h: barH,
+      value: pwrVal,
+      segments: 24,
+      active: isPower,
+      locked: isSpin || this.stage === 'submitted',
+      palette: pal,
+      sweetSpot: { start: 0.65, end: 0.88 },
+    });
+
+    // 3. SPIN / HOOK (centered bidirectional hook meter)
+    const spinVal = isSpin ? this.evalSpin() : this.stage === 'submitted' ? this.lockedSpin : 0;
+    drawCenterZeroMeter(g, {
+      x: barX,
+      y: 53,
+      w: barW,
+      h: barH,
+      value: spinVal,
+      active: isSpin,
+      locked: this.stage === 'submitted',
+      palette: pal,
+      needleColor: pal.secondary,
+      centerZoneFrac: 0.12,
+      ticks: 9,
+    });
+
+    // Crisp Row Headers & Dynamic Readouts
     const boardTxt =
       Math.abs(this.laneX) < 0.08
-        ? 'CENTER'
+        ? 'CENTER POCKET'
         : this.laneX > 0
           ? `RIGHT +${Math.round(this.laneX * 100)}%`
           : `LEFT ${Math.round(this.laneX * 100)}%`;
-    this.posLabelText.setText(`LANE POS: ${boardTxt}`);
+    this.posRowLabel
+      .setText(isPos ? 'LANE POSITION' : 'LANE POSITION ✓')
+      .setColor(isPos ? pal.textMainCss : pal.greenCss);
+    this.posLabelText
+      .setText(boardTxt)
+      .setColor(isPos ? pal.primaryCss : pal.textMutedCss);
 
     const mph = Math.round(14 + pwrVal * 9);
-    this.powerLabelText.setText(
-      this.stage === 'position' ? 'STRENGTH: NEXT' : `STRENGTH: ${Math.round(pwrVal * 100)}% (~${mph} MPH)`,
-    );
+    this.powerRowLabel
+      .setText(isPos ? 'BALL SPEED' : isPower ? 'BALL SPEED' : 'BALL SPEED ✓')
+      .setColor(isPower ? pal.textMainCss : isPos ? pal.textMutedCss : pal.greenCss);
+    this.powerLabelText
+      .setText(isPos ? 'NEXT' : `${Math.round(pwrVal * 100)}% • ${mph} MPH`)
+      .setColor(isPower ? pal.greenCss : pal.textMutedCss);
 
     const spinTxt =
-      this.stage !== 'spin' && this.stage !== 'submitted'
-        ? 'SPIN / HOOK: NEXT'
+      !isSpin && this.stage !== 'submitted'
+        ? 'NEXT'
         : Math.abs(spinVal) < 0.09
-          ? 'SPIN: STRAIGHT'
+          ? 'STRAIGHT'
           : spinVal < 0
             ? `HOOK LEFT ${Math.abs(Math.round(spinVal * 100))}%`
             : `HOOK RIGHT ${Math.round(spinVal * 100)}%`;
-    this.spinLabelText.setText(spinTxt);
+    this.spinRowLabel
+      .setText('SPIN / HOOK')
+      .setColor(isSpin ? pal.textMainCss : pal.textMutedCss);
+    this.spinLabelText
+      .setText(spinTxt)
+      .setColor(isSpin ? pal.secondaryCss : pal.textMutedCss);
 
-    if (this.stage === 'position') {
-      this.meterTitleText.setText('STEP 1 / 3 • LOCK LANE POSITION').setColor('#38f9ff');
-      this.meterHintText.setText('TIMING SWEEP! PRESS [SPACE] OR CLICK TO LOCK');
-    } else if (this.stage === 'power') {
-      this.meterTitleText.setText('STEP 2 / 3 • LOCK STRENGTH').setColor('#4dff88');
-      this.meterHintText.setText('PRESS [SPACE] OR CLICK TO LOCK BALL SPEED');
+    if (isPos) {
+      this.meterStepText.setText('STEP 1/3').setBackgroundColor(pal.primaryCss);
+      this.meterTitleText.setText('LOCK LANE POSITION').setColor(pal.primaryCss);
+      this.meterHintText.setText('[SPACE] OR CLICK TO LOCK YOUR BOARD');
+    } else if (isPower) {
+      this.meterStepText.setText('STEP 2/3').setBackgroundColor(pal.greenCss);
+      this.meterTitleText.setText('LOCK BALL SPEED').setColor(pal.greenCss);
+      this.meterHintText.setText('[SPACE] OR CLICK IN GREEN ZONE FOR STRIKE POWER');
     } else {
-      this.meterTitleText.setText('STEP 3 / 3 • LOCK SPIN / HOOK').setColor('#ff2e88');
-      this.meterHintText.setText('PRESS [SPACE] OR CLICK TO RELEASE!');
+      this.meterStepText.setText('STEP 3/3').setBackgroundColor(pal.secondaryCss);
+      this.meterTitleText.setText('LOCK SPIN / HOOK').setColor(pal.secondaryCss);
+      this.meterHintText.setText('[SPACE] OR CLICK TO RELEASE DOWN LANE!');
     }
+    this.meterHintText.setColor(pal.textMutedCss);
   }
 
   private drawPinRackHud(state: BowlingStateSnapshot): void {
     const g = this.hudGfx;
     g.clear();
+    const pal = getTheme(this.themeId).phaser;
 
-    const boxW = 114;
-    const boxH = 108;
+    const boxW = 122;
+    const boxH = 124;
     const x0 = this.scale.width - boxW - 14;
     const y0 = 14;
 
-    g.fillStyle(0x060d1f, 0.84);
-    g.fillRoundedRect(x0, y0, boxW, boxH, 10);
-    g.lineStyle(1.5, 0x38f9ff, 0.65);
-    g.strokeRoundedRect(x0, y0, boxW, boxH, 10);
+    drawArcadeBezel(g, x0, y0, boxW, boxH, pal.primary, pal, 11, false);
+
+    this.pinRackTitleText.setPosition(x0 + boxW / 2, y0 + 7).setColor(pal.textMutedCss);
+    const standingCount = state.standing_pins.length;
+    this.pinRackCountText
+      .setPosition(x0 + boxW / 2, y0 + boxH - 17)
+      .setText(standingCount === 10 ? '10 PINS UP' : `${standingCount} LEFT`)
+      .setColor(standingCount === 0 ? pal.goldCss : pal.primaryCss);
 
     const cx = x0 + boxW / 2;
-    const baseY = y0 + 82;
+    const baseY = y0 + 91;
 
     for (const pin of PIN_LAYOUT) {
       const standing = state.standing_pins.includes(pin.id);
       const px = cx + pin.x * 24;
       const py = baseY - (pin.y - 60.0) * 21;
       if (standing) {
-        g.fillStyle(0xffffff, 1);
-        g.fillCircle(px, py, 5.5);
-        g.lineStyle(1.5, 0xff2e88, 0.95);
-        g.strokeCircle(px, py, 5.5);
+        g.fillStyle(pal.secondary, 0.28);
+        g.fillCircle(px, py, 7.2);
+        g.fillStyle(0xf8fbff, 1);
+        g.fillCircle(px, py, 5.4);
+        g.lineStyle(1.6, pal.secondary, 0.95);
+        g.strokeCircle(px, py, 5.4);
       } else {
-        g.fillStyle(0x203052, 0.55);
-        g.fillCircle(px, py, 4);
+        g.fillStyle(pal.trackBg, 0.55);
+        g.fillCircle(px, py, 3.8);
       }
     }
   }

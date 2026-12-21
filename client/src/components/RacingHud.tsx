@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RacingCanvas } from '../games/racing/RacingCanvas';
+import { RacingCanvas, type VirtualRaceControls } from '../games/racing/RacingCanvas';
 import type { RacingTelemetryPayload } from '../games/racing/RacingScene';
 import type { MemberView, RoomSnapshot } from '../types/protocol';
 
@@ -7,6 +7,7 @@ interface RacingHudProps {
   room: RoomSnapshot;
   myId: string | null;
   onTelemetry: (payload: RacingTelemetryPayload) => void;
+  onPlayAgain: () => void;
   onReturnToLobby: () => void;
 }
 
@@ -22,12 +23,24 @@ export function RacingHud({
   room,
   myId,
   onTelemetry,
+  onPlayAgain,
   onReturnToLobby,
 }: RacingHudProps) {
   const racing = room.racing;
   const [spectateTargetId, setSpectateTargetId] = useState<string | null>(null);
+  const [showTouchPad, setShowTouchPad] = useState(false);
+  const [virtualControls, setVirtualControls] = useState<VirtualRaceControls>({
+    left: false,
+    right: false,
+    gas: false,
+    brake: false,
+  });
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
+
+  const setControl = (key: keyof VirtualRaceControls, pressed: boolean) => {
+    setVirtualControls((prev) => (prev[key] === pressed ? prev : { ...prev, [key]: pressed }));
+  };
 
   useEffect(() => {
     if (racing) {
@@ -140,6 +153,17 @@ export function RacingHud({
             </span>
           )}
 
+          {!isSpectating && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setShowTouchPad((v) => !v)}
+              title="Toggle on-screen touch pedals"
+            >
+              TOUCH: {showTouchPad ? 'ON' : 'AUTO'}
+            </button>
+          )}
+
           {isHost && (
             <button type="button" className="btn btn-ghost btn-sm" onClick={onReturnToLobby}>
               LOBBY
@@ -155,8 +179,61 @@ export function RacingHud({
           myId={myId}
           spectateTargetId={spectateTargetId}
           theme={room.config.theme}
+          companyName={room.config.company_name}
+          virtualControls={virtualControls}
           onTelemetry={onTelemetry}
         />
+
+        {!isSpectating && racing.phase !== 'race_complete' && !myRacer?.finished && (
+          <div className={`racing-touch-controls ${showTouchPad ? '' : 'auto-hide'}`}>
+            <div className="racing-touch-group">
+              <button
+                type="button"
+                className="racing-touch-btn"
+                onPointerDown={() => setControl('left', true)}
+                onPointerUp={() => setControl('left', false)}
+                onPointerLeave={() => setControl('left', false)}
+                onPointerCancel={() => setControl('left', false)}
+                aria-label="Steer Left"
+              >
+                ◀
+              </button>
+              <button
+                type="button"
+                className="racing-touch-btn"
+                onPointerDown={() => setControl('right', true)}
+                onPointerUp={() => setControl('right', false)}
+                onPointerLeave={() => setControl('right', false)}
+                onPointerCancel={() => setControl('right', false)}
+                aria-label="Steer Right"
+              >
+                ▶
+              </button>
+            </div>
+            <div className="racing-touch-group">
+              <button
+                type="button"
+                className="racing-touch-btn brake"
+                onPointerDown={() => setControl('brake', true)}
+                onPointerUp={() => setControl('brake', false)}
+                onPointerLeave={() => setControl('brake', false)}
+                onPointerCancel={() => setControl('brake', false)}
+              >
+                BRK
+              </button>
+              <button
+                type="button"
+                className="racing-touch-btn gas"
+                onPointerDown={() => setControl('gas', true)}
+                onPointerUp={() => setControl('gas', false)}
+                onPointerLeave={() => setControl('gas', false)}
+                onPointerCancel={() => setControl('gas', false)}
+              >
+                GAS
+              </button>
+            </div>
+          </div>
+        )}
 
         {isSpectating && focusedRacer && (
           <div className="spectator-banner">
@@ -224,11 +301,16 @@ export function RacingHud({
                 </tbody>
               </table>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 18 }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
                 {isHost ? (
-                  <button type="button" className="btn btn-primary" onClick={onReturnToLobby}>
-                    RETURN TO ROOM LOBBY
-                  </button>
+                  <>
+                    <button type="button" className="btn btn-secondary" onClick={onPlayAgain}>
+                      ↻ RACE AGAIN
+                    </button>
+                    <button type="button" className="btn btn-primary" onClick={onReturnToLobby}>
+                      RETURN TO ROOM LOBBY
+                    </button>
+                  </>
                 ) : (
                   <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                     Waiting for host to return to lobby...

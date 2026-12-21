@@ -1,19 +1,23 @@
 import { useEffect, useRef } from 'react';
 import Phaser from 'phaser';
-import type { BowlingStateSnapshot, ThemeId } from '../../types/protocol';
+import type { BowlingStateSnapshot, MemberView, ThemeId } from '../../types/protocol';
 import { BowlingScene } from './BowlingScene';
 
 interface BowlingCanvasProps {
   bowling: BowlingStateSnapshot;
+  members: MemberView[];
   myId: string | null;
   theme: ThemeId;
+  companyName: string;
   onSubmitRoll: (laneX: number, power: number, spin: number) => void;
 }
 
 export function BowlingCanvas({
   bowling,
+  members,
   myId,
   theme,
+  companyName,
   onSubmitRoll,
 }: BowlingCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -29,7 +33,7 @@ export function BowlingCanvas({
 
     const scene = new BowlingScene();
     sceneRef.current = scene;
-    scene.setBridge(myId, theme, {
+    scene.setBridge(myId, theme, companyName, members, {
       onSubmitRoll: (laneX, power, spin) => submitRef.current(laneX, power, spin),
     });
 
@@ -58,11 +62,11 @@ export function BowlingCanvas({
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
-    scene.setBridge(myId, theme, {
+    scene.setBridge(myId, theme, companyName, members, {
       onSubmitRoll: (laneX, power, spin) => submitRef.current(laneX, power, spin),
     });
     scene.syncState(bowling, myId);
-  }, [bowling, myId, theme]);
+  }, [bowling, members, myId, theme, companyName]);
 
   return (
     <div className="arcade-viewport-frame">

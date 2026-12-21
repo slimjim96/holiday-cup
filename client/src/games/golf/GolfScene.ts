@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
 import { sound } from '../../services/sound';
+import { getHumorPack } from '../../themes/humor';
+import { getTheme } from '../../themes/themes';
 import type {
   GolfHole,
   GolfShotRecord,
@@ -8,6 +10,12 @@ import type {
   ThemeId,
   TrajectoryEvent,
 } from '../../types/protocol';
+import {
+  blendColor,
+  drawArcadeBezel,
+  drawCenterZeroMeter,
+  drawSegmentedMeter,
+} from '../shared/arcadeHud';
 import {
   defaultGolferAppearance,
   drawGolfer3D,
@@ -40,7 +48,7 @@ interface RenderItem {
   draw: () => void;
 }
 
-const NEAR_PLANE = 1.2;
+const NEAR_PLANE = 2.4;
 const SWING_IMPACT_DELAY = 0.18; // seconds from swing start to club-ball impact
 const SWING_FOLLOW_DURATION = 0.34;
 
@@ -50,11 +58,16 @@ export class GolfScene extends Phaser.Scene {
   private members: MemberView[] = [];
   private myId: string | null = null;
   private themeId: ThemeId = 'holiday84';
+  private companyName = '';
 
   private renderedHoleSeed: number | null = null;
   private playedShotKey: string | null = null;
   private sceneryRenderer = new SceneryRenderer();
-  private currentScenery: SceneryMeta = { kind: 'alpine_peaks', label: 'ALPINE PEAKS' };
+  private currentScenery: SceneryMeta = {
+    kind: 'alpine_peaks',
+    label: 'ALPINE PEAKS',
+    fogColor: 0x1d4d6d,
+  };
 
   // Graphics layers
   private skyGfx!: Phaser.GameObjects.Graphics;
@@ -63,8 +76,14 @@ export class GolfScene extends Phaser.Scene {
   private fxGfx!: Phaser.GameObjects.Graphics;
   private windParticleGfx!: Phaser.GameObjects.Graphics;
 
-  // Floating world labels (pooled / updated per frame)
+  // Floating world labels & ambient sky blimp
   private floatingCallout!: Phaser.GameObjects.Text;
+  private blimpGfx!: Phaser.GameObjects.Graphics;
+  private blimpBannerText!: Phaser.GameObjects.Text;
+  private flightTelemetryText!: Phaser.GameObjects.Text;
+  private blimpX = 240;
+  private blimpQuipIdx = 0;
+  private shotPeakZ = 0;
   private markerLabels: Phaser.GameObjects.Text[] = [];
   private yardLabels: Phaser.GameObjects.Text[] = [];
 
@@ -76,15 +95,21 @@ export class GolfScene extends Phaser.Scene {
 
   // Minimap (fixed top-right)
   private minimapGfx!: Phaser.GameObjects.Graphics;
+  private minimapTitleText!: Phaser.GameObjects.Text;
   private minimapBallDot!: Phaser.GameObjects.Arc;
 
   // Dual-meter HUD (Strength -> Aim)
   private meterContainer!: Phaser.GameObjects.Container;
   private meterGfx!: Phaser.GameObjects.Graphics;
   private meterTitleText!: Phaser.GameObjects.Text;
-  private meterHintText!: Phaser.GameObjects.Text;
+  private meterStepText!: Phaser.GameObjects.Text;
+  private powerRowLabel!: Phaser.GameObjects.Text;
+  private aimRowLabel!: Phaser.GameObjects.Text;
   private powerValueText!: Phaser.GameObjects.Text;
   private aimValueText!: Phaser.GameObjects.Text;
+  private pinTickLabel!: Phaser.GameObjects.Text;
+  private meterHintText!: Phaser.GameObjects.Text;
+  private lockFlash = 0;
 
   // Meter state
   private meterStage: MeterStage = 'idle';
@@ -134,15 +159,20 @@ export class GolfScene extends Phaser.Scene {
   public setBridge(
     myId: string | null,
     theme: ThemeId,
+    companyName: string,
     members: MemberView[],
     callbacks: GolfSceneCallbacks,
   ): void {
     this.myId = myId;
     this.themeId = theme;
+    this.companyName = companyName;
     this.members = members;
     this.callbacks = callbacks;
     if (this.latestState) {
       this.currentScenery = pickSceneryForHole(this.latestState.hole, this.themeId);
+      if (this.minimapGfx) {
+        this.drawMinimap(this.latestState.hole);
+      }
     }
   }
 
@@ -150,10 +180,34 @@ export class GolfScene extends Phaser.Scene {
     this.cameras.main.setBackgroundColor('#070d1f');
 
     this.skyGfx = this.add.graphics().setDepth(1);
+    this.blimpGfx = this.add.graphics().setDepth(1.5);
+    this.blimpBannerText = this.add
+      .text(0, 0, '', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '8px',
+        fontStyle: 'bold',
+        color: '#ffd93d',
+      })
+      .setOrigin(0.5)
+      .setDepth(1.6);
+
     this.groundGfx = this.add.graphics().setDepth(2);
     this.worldGfx = this.add.graphics().setDepth(4);
     this.fxGfx = this.add.graphics().setDepth(6);
     this.windParticleGfx = this.add.graphics().setDepth(7);
+
+    this.flightTelemetryText = this.add
+      .text(640, 26, '', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#36e8ff',
+        backgroundColor: 'rgba(6,13,31,0.88)',
+        padding: { x: 12, y: 5 },
+      })
+      .setOrigin(0.5, 0)
+      .setDepth(28)
+      .setVisible(false);
 
     this.floatingCallout = this.add
       .text(0, 0, '', {
@@ -199,8 +253,18 @@ export class GolfScene extends Phaser.Scene {
 
     // Minimap fixed top-right
     this.minimapGfx = this.add.graphics().setDepth(30);
+    this.minimapTitleText = this.add
+      .text(0, 22, 'HOLE MAP', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '9px',
+        fontStyle: 'bold',
+        color: '#93a9d1',
+      })
+      .setOrigin(0.5, 0)
+      .setDepth(31);
     this.minimapBallDot = this.add
-      .circle(0, 0, 3.5, 0xffffff, 1)
+      .circle(0, 0, 3.8, 0xffffff, 1)
+      .setStrokeStyle(1.5, 0x050a18, 0.9)
       .setDepth(31)
       .setVisible(false);
 
@@ -235,43 +299,90 @@ export class GolfScene extends Phaser.Scene {
     this.meterContainer = this.add.container(0, 0).setDepth(40).setVisible(false);
     this.meterGfx = this.add.graphics();
 
-    this.meterTitleText = this.add
-      .text(0, -66, 'STEP 1 / 2 • LOCK STRENGTH TO PIN', {
-        fontFamily: '"Orbitron", sans-serif',
-        fontSize: '12px',
-        fontStyle: 'bold',
-        color: '#38f9ff',
-      })
-      .setOrigin(0.5);
+    const barHalf = 178; // barW = 356
 
-    this.powerValueText = this.add
-      .text(165, -34, 'STRENGTH', {
+    this.meterStepText = this.add
+      .text(-barHalf, -72, 'STEP 1/2', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#050a18',
+        backgroundColor: '#36e8ff',
+        padding: { x: 6, y: 2 },
+      })
+      .setOrigin(0, 0.5);
+
+    this.meterTitleText = this.add
+      .text(barHalf, -72, 'LOCK STRENGTH TO PIN', {
         fontFamily: '"Orbitron", sans-serif',
         fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#36e8ff',
+      })
+      .setOrigin(1, 0.5);
+
+    this.powerRowLabel = this.add
+      .text(-barHalf, -44, 'STRENGTH', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#f2f7ff',
+      })
+      .setOrigin(0, 0.5);
+
+    this.powerValueText = this.add
+      .text(barHalf, -44, '80% • ~150 YDS', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
         color: '#ffd93d',
       })
       .setOrigin(1, 0.5);
 
-    this.aimValueText = this.add
-      .text(165, 14, 'AIM TO PIN', {
+    this.pinTickLabel = this.add
+      .text(-barHalf + 356 * 0.8, -33, 'PIN', {
         fontFamily: '"Orbitron", sans-serif',
-        fontSize: '11px',
+        fontSize: '8px',
+        fontStyle: 'bold',
+        color: '#ffd93d',
+      })
+      .setOrigin(0.5, 1);
+
+    this.aimRowLabel = this.add
+      .text(-barHalf, 13, 'AIM TO PIN', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#93a9d1',
+      })
+      .setOrigin(0, 0.5);
+
+    this.aimValueText = this.add
+      .text(barHalf, 13, 'NEXT', {
+        fontFamily: '"Orbitron", sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
         color: '#93a9d1',
       })
       .setOrigin(1, 0.5);
 
     this.meterHintText = this.add
-      .text(0, 52, '[SPACE] OR CLICK TO LOCK  •  [P] PEEK GREEN', {
+      .text(0, 66, '[SPACE] OR CLICK TO LOCK   •   [P] PEEK GREEN', {
         fontFamily: '"Space Grotesk", sans-serif',
         fontSize: '11px',
-        color: '#b5c8ea',
+        fontStyle: 'bold',
+        color: '#9fb5d9',
       })
       .setOrigin(0.5);
 
     this.meterContainer.add([
       this.meterGfx,
+      this.meterStepText,
       this.meterTitleText,
+      this.powerRowLabel,
       this.powerValueText,
+      this.pinTickLabel,
+      this.aimRowLabel,
       this.aimValueText,
       this.meterHintText,
     ]);
@@ -283,10 +394,11 @@ export class GolfScene extends Phaser.Scene {
     const h = this.scale.height;
     // Dock meters bottom-right on desktop so the golfer on the left-center tee is completely unobstructed
     if (w >= 860) {
-      this.meterContainer.setPosition(w - 208, h - 98);
+      this.meterContainer.setPosition(w - 220, h - 104);
     } else {
-      this.meterContainer.setPosition(w / 2, h - 96);
+      this.meterContainer.setPosition(w / 2, h - 104);
     }
+    this.minimapTitleText?.setPosition(w - 14 - 58, 20);
   }
 
   public syncState(state: GolfStateSnapshot, myId: string | null): void {
@@ -381,6 +493,7 @@ export class GolfScene extends Phaser.Scene {
       this.lockedPower = this.evalPowerMeter();
       this.meterStage = 'aim';
       this.aimPhase = 0;
+      this.lockFlash = 1;
       sound.play('meter_lock');
     } else if (this.meterStage === 'aim') {
       this.lockedAim = this.evalAimMeter();
@@ -402,6 +515,7 @@ export class GolfScene extends Phaser.Scene {
   private startShotPlayback(shot: GolfShotRecord): void {
     this.activeShot = shot;
     this.shotAnimElapsed = 0;
+    this.shotPeakZ = 0;
     this.impactTriggered = false;
     this.lastTriggeredEventIdx = -1;
     this.currentBall = { x: 0, y: 0, z: 0 };
@@ -417,6 +531,7 @@ export class GolfScene extends Phaser.Scene {
     if (!state) return;
 
     // 1. Update dual meters if aiming
+    this.lockFlash = Math.max(0, this.lockFlash - dt * 3.5);
     if (state.phase === 'aiming' && state.active_player_id === this.myId) {
       if (this.meterStage === 'power') {
         this.powerPhase += dt * 3.0;
@@ -540,28 +655,40 @@ export class GolfScene extends Phaser.Scene {
       }
 
       // 3D Ball-Follow Horizon Camera:
-      // Smoothly sweeps out behind the soaring ball looking past it toward the pin & horizon!
-      const chaseBlend = Phaser.Math.Clamp((flightT - 0.12) / 0.65, 0, 1);
-      const followDist = Phaser.Math.Linear(9.4, 21.0, chaseBlend);
-      const lookX = Phaser.Math.Linear(sample.x, hole.pin_x, 0.35);
-      const lookY = Math.max(sample.y + 18, hole.pin_y);
+      // Smoothly glides behind & cleanly above the soaring ball so water/terrain never clip near-plane!
+      this.shotPeakZ = Math.max(this.shotPeakZ, sample.z);
+      const chaseBlend = Phaser.Math.Clamp((flightT - 0.14) / 0.7, 0, 1);
+      const followDist = Phaser.Math.Linear(10.5, 24.0, chaseBlend);
+      const lookX = Phaser.Math.Linear(sample.x, hole.pin_x, 0.38);
+      const lookY = Math.max(sample.y + 20, hole.pin_y);
       const desiredYaw = Math.atan2(lookX - this.camX, lookY - this.camY);
 
       this.targetCamX = sample.x - Math.sin(pinYaw) * followDist;
       this.targetCamY = sample.y - Math.cos(pinYaw) * followDist;
       const camGround = this.terrainHeight(hole, this.targetCamX, this.targetCamY);
       this.targetCamZ = Math.max(
-        camGround + 3.2,
-        Phaser.Math.Linear(3.15, 5.2 + sample.z * 0.54, chaseBlend),
+        camGround + 4.8,
+        Phaser.Math.Linear(3.35, 6.2 + sample.z * 0.52, chaseBlend),
       );
-      this.targetCamYaw = Phaser.Math.Linear(pinYaw, desiredYaw, chaseBlend * 0.8);
+      this.targetCamYaw = Phaser.Math.Linear(pinYaw, desiredYaw, chaseBlend * 0.78);
 
       // Gently tilt downward as the ball descends onto the green so you see the exact roll to the pin
       const distToPin = Math.hypot(sample.x - hole.pin_x, sample.y - hole.pin_y);
-      const greenFocusTilt = distToPin < 34 ? 0.27 : 0.16 + Math.min(sample.z, 25) * 0.003;
+      const greenFocusTilt = distToPin < 34 ? 0.25 : 0.16 + Math.min(sample.z, 25) * 0.0028;
       this.targetCamDownTilt = Phaser.Math.Linear(0.14, greenFocusTilt, chaseBlend);
+
+      const carryYds = Math.round(Math.hypot(sample.x, sample.y));
+      const apexFt = Math.round(this.shotPeakZ * 3);
+      const pal = getTheme(this.themeId).phaser;
+      this.flightTelemetryText
+        .setPosition(this.scale.width * 0.5, 16)
+        .setText(`CARRY ${carryYds} YDS   •   APEX ${apexFt} FT`)
+        .setColor(pal.primaryCss)
+        .setVisible(true);
       return;
     }
+
+    this.flightTelemetryText.setVisible(false);
 
     // Shot Summary / Hole Summary / Match Complete -> Scenic green close-up behind landing spot
     if (state.last_shot) {
@@ -755,35 +882,160 @@ export class GolfScene extends Phaser.Scene {
       const p = this.camToScreen(c);
       return new Phaser.Geom.Point(p.sx, p.sy);
     });
-    g.fillStyle(fillColor, alpha);
-    g.fillPoints(screenPts, true, true);
+    if (alpha > 0) {
+      g.fillStyle(fillColor, alpha);
+      g.fillPoints(screenPts, true, true);
+    }
     if (strokeColor !== undefined) {
       g.lineStyle(strokeWidth, strokeColor, strokeAlpha);
       g.strokePoints(screenPts, true, true);
     }
   }
 
-  private ellipseWorldPoints(
+  /**
+   * Renders a 3D ground ellipse as individual near-plane-clipped triangles fanning from its center.
+   * Unlike single 24-vertex polygons (which can fold/tear in Earcut when a low chase cam passes
+   * over sloped terrain or water), radial triangle fans NEVER self-intersect or distort!
+   */
+  /**
+   * Exact analytic horizontal intersection [xLeft, xRight] of a rotated ellipse with line `y`.
+   * Returns null if `y` lies outside the ellipse's vertical span.
+   */
+  private ellipseSpanAtY(
     cx: number,
     cy: number,
     rx: number,
     ry: number,
     rot: number,
-    segments = 24,
-  ): Array<{ x: number; y: number }> {
-    const pts: Array<{ x: number; y: number }> = [];
+    y: number,
+  ): { x0: number; x1: number } | null {
+    const dy = y - cy;
     const c = Math.cos(rot);
     const s = Math.sin(rot);
-    for (let i = 0; i < segments; i++) {
-      const a = (i / segments) * Math.PI * 2;
-      const lx = Math.cos(a) * rx;
-      const ly = Math.sin(a) * ry;
-      pts.push({
-        x: cx + lx * c - ly * s,
-        y: cy + lx * s + ly * c,
-      });
+    const invRx2 = 1 / Math.max(0.01, rx * rx);
+    const invRy2 = 1 / Math.max(0.01, ry * ry);
+    const A = c * c * invRx2 + s * s * invRy2;
+    const B = 2 * dy * c * s * (invRx2 - invRy2);
+    const C = dy * dy * (s * s * invRx2 + c * c * invRy2) - 1;
+    const disc = B * B - 4 * A * C;
+    if (disc < 0) return null;
+    const sqrtD = Math.sqrt(Math.max(0, disc));
+    return {
+      x0: cx + (-B - sqrtD) / (2 * A),
+      x1: cx + (-B + sqrtD) / (2 * A),
+    };
+  }
+
+  /**
+   * Renders the slice of a 3D ground ellipse lying inside horizontal depth row [y0, y1],
+   * subdivided across X so every vertex sits at the exact `terrainHeight(hole, x, y)` of the ground.
+   * Drawn inside the back-to-front row pass -> ZERO parallax sliding, ZERO polygon distortion,
+   * and 100% accurate 3D hill occlusion!
+   */
+  private drawEllipseRowSlice(
+    g: Phaser.GameObjects.Graphics,
+    hole: GolfHole,
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    rot: number,
+    rowY0: number,
+    rowY1: number,
+    fillColor: number,
+    alpha: number,
+    options?: {
+      xSubdivs?: number;
+      strokeColor?: number;
+      strokeWidth?: number;
+      strokeAlpha?: number;
+    },
+  ): void {
+    const c = Math.cos(rot);
+    const s = Math.sin(rot);
+    const yExtent = Math.hypot(rx * s, ry * c);
+    const yMin = cy - yExtent;
+    const yMax = cy + yExtent;
+    if (rowY1 <= yMin || rowY0 >= yMax) return;
+
+    const ya = Math.max(rowY0, yMin + 0.001);
+    const yb = Math.min(rowY1, yMax - 0.001);
+    if (yb <= ya) return;
+
+    const spanA = this.ellipseSpanAtY(cx, cy, rx, ry, rot, ya);
+    const spanB = this.ellipseSpanAtY(cx, cy, rx, ry, rot, yb);
+    if (!spanA || !spanB) return;
+
+    const xSubdivs = options?.xSubdivs ?? 4;
+
+    if (alpha > 0) {
+      g.fillStyle(fillColor, alpha);
+      for (let k = 0; k < xSubdivs; k++) {
+        const f0 = k / xSubdivs;
+        const f1 = (k + 1) / xSubdivs;
+        const ax0 = Phaser.Math.Linear(spanA.x0, spanA.x1, f0);
+        const ax1 = Phaser.Math.Linear(spanA.x0, spanA.x1, f1);
+        const bx0 = Phaser.Math.Linear(spanB.x0, spanB.x1, f0);
+        const bx1 = Phaser.Math.Linear(spanB.x0, spanB.x1, f1);
+
+        const camPts = [
+          this.worldToCam(ax0, ya, this.terrainHeight(hole, ax0, ya)),
+          this.worldToCam(ax1, ya, this.terrainHeight(hole, ax1, ya)),
+          this.worldToCam(bx1, yb, this.terrainHeight(hole, bx1, yb)),
+          this.worldToCam(bx0, yb, this.terrainHeight(hole, bx0, yb)),
+        ];
+        const clipped = this.clipPolygonNearPlane(camPts);
+        if (clipped.length < 3) continue;
+        const screenPts = clipped.map((cp) => {
+          const sp = this.camToScreen(cp);
+          return new Phaser.Geom.Point(sp.sx, sp.sy);
+        });
+        g.fillPoints(screenPts, true, true);
+      }
     }
-    return pts;
+
+    if (options?.strokeColor !== undefined) {
+      g.lineStyle(options.strokeWidth ?? 1.5, options.strokeColor, options.strokeAlpha ?? 0.78);
+      // Left & right curved boundary edges of this row slice
+      const edges: Array<[number, number, number, number]> = [
+        [spanA.x0, ya, spanB.x0, yb],
+        [spanA.x1, ya, spanB.x1, yb],
+      ];
+      for (const [x0, y0, x1, y1] of edges) {
+        const seg = this.clipPolygonNearPlane([
+          this.worldToCam(x0, y0, this.terrainHeight(hole, x0, y0)),
+          this.worldToCam(x1, y1, this.terrainHeight(hole, x1, y1)),
+        ]);
+        if (seg.length >= 2) {
+          const sa = this.camToScreen(seg[0]);
+          const sb = this.camToScreen(seg[1]);
+          g.lineBetween(sa.sx, sa.sy, sb.sx, sb.sy);
+        }
+      }
+      // Close very top/bottom caps cleanly if slice contains an endpoint
+      if (rowY0 <= yMin + 0.02) {
+        const seg = this.clipPolygonNearPlane([
+          this.worldToCam(spanA.x0, ya, this.terrainHeight(hole, spanA.x0, ya)),
+          this.worldToCam(spanA.x1, ya, this.terrainHeight(hole, spanA.x1, ya)),
+        ]);
+        if (seg.length >= 2) {
+          const sa = this.camToScreen(seg[0]);
+          const sb = this.camToScreen(seg[1]);
+          g.lineBetween(sa.sx, sa.sy, sb.sx, sb.sy);
+        }
+      }
+      if (rowY1 >= yMax - 0.02) {
+        const seg = this.clipPolygonNearPlane([
+          this.worldToCam(spanB.x0, yb, this.terrainHeight(hole, spanB.x0, yb)),
+          this.worldToCam(spanB.x1, yb, this.terrainHeight(hole, spanB.x1, yb)),
+        ]);
+        if (seg.length >= 2) {
+          const sa = this.camToScreen(seg[0]);
+          const sb = this.camToScreen(seg[1]);
+          g.lineBetween(sa.sx, sa.sy, sb.sx, sb.sy);
+        }
+      }
+    }
   }
 
   // ============================================================================
@@ -806,6 +1058,7 @@ export class GolfScene extends Phaser.Scene {
       this.camYaw,
       this.animTime,
     );
+    this.drawSkyBlimp(w, hy, dt);
     this.drawGroundCourse3D(hole, w, h, hy, state);
     this.drawWorldObjects3D(state);
     this.drawFx3D(state);
@@ -846,38 +1099,45 @@ export class GolfScene extends Phaser.Scene {
   ): void {
     const g = this.windHudGfx;
     g.clear();
+    const pal = getTheme(this.themeId).phaser;
 
     const x0 = 14;
     const y0 = 14;
-    const boxW = 112;
-    const boxH = 136;
+    const boxW = 118;
+    const boxH = 142;
     const cx = x0 + boxW / 2;
-    const cy = y0 + 44;
+    const cy = y0 + 46;
     const r = 30;
 
     const mph = Math.round(wind.speed);
-    const windColor = mph >= 9 ? 0xff3da6 : mph >= 5 ? 0xffd93d : 0x38f9ff;
-    const windColorCss = mph >= 9 ? '#ff3da6' : mph >= 5 ? '#ffd93d' : '#38f9ff';
+    const windColor = mph >= 9 ? pal.secondary : mph >= 5 ? pal.gold : pal.primary;
+    const windColorCss = mph >= 9 ? pal.secondaryCss : mph >= 5 ? pal.goldCss : pal.primaryCss;
 
-    // Panel backdrop
-    g.fillStyle(0x060d1f, 0.84);
-    g.fillRoundedRect(x0, y0, boxW, boxH, 10);
-    g.lineStyle(1.5, windColor, 0.72);
-    g.strokeRoundedRect(x0, y0, boxW, boxH, 10);
+    drawArcadeBezel(g, x0, y0, boxW, boxH, windColor, pal, 11, false);
 
-    // Compass dial circle & crosshairs (UP = Tailwind toward pin, DOWN = Headwind)
-    g.fillStyle(0x0c1936, 0.9);
+    // Compass dial circle, 8-point degree ticks & crosshairs (UP = Tailwind toward pin)
+    g.fillStyle(pal.panelInner, 0.94);
     g.fillCircle(cx, cy, r);
-    g.lineStyle(1.4, windColor, 0.55);
+    g.lineStyle(1.4, windColor, 0.65);
     g.strokeCircle(cx, cy, r);
-    g.lineStyle(1, 0xffffff, 0.16);
-    g.lineBetween(cx - r + 4, cy, cx + r - 4, cy);
-    g.lineBetween(cx, cy - r + 4, cx, cy + r - 4);
+
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const major = i % 2 === 0;
+      const rIn = major ? r - 6 : r - 3.5;
+      g.lineStyle(major ? 1.3 : 1, 0xffffff, major ? 0.35 : 0.16);
+      g.lineBetween(
+        cx + Math.cos(a) * rIn,
+        cy + Math.sin(a) * rIn,
+        cx + Math.cos(a) * (r - 1),
+        cy + Math.sin(a) * (r - 1),
+      );
+    }
 
     // Animated directional wind arrow
     if (wind.speed >= 0.4) {
       const ang = Math.atan2(wind.relRight, wind.relTail); // 0 = straight UP (tail)
-      const pulse = Math.sin(this.animTime * (2.5 + wind.speed * 0.25)) * 2.2;
+      const pulse = Math.sin(this.animTime * (2.5 + wind.speed * 0.25)) * 2.0;
       const len = Phaser.Math.Clamp(12 + wind.speed * 1.15, 13, 25) + pulse;
       const dirX = Math.sin(ang);
       const dirY = -Math.cos(ang);
@@ -887,10 +1147,11 @@ export class GolfScene extends Phaser.Scene {
       const tipX = cx + dirX * (len * 0.65);
       const tipY = cy + dirY * (len * 0.65);
 
-      g.lineStyle(3.2, windColor, 1);
+      g.lineStyle(5, windColor, 0.24);
+      g.lineBetween(startX, startY, tipX, tipY);
+      g.lineStyle(3, windColor, 1);
       g.lineBetween(startX, startY, tipX, tipY);
 
-      // Arrowhead
       const headLen = 9;
       const perpX = -dirY;
       const perpY = dirX;
@@ -904,7 +1165,7 @@ export class GolfScene extends Phaser.Scene {
         tipY - dirY * headLen - perpY * 5.2,
       );
     } else {
-      g.fillStyle(0x38f9ff, 0.85);
+      g.fillStyle(pal.primary, 0.88);
       g.fillCircle(cx, cy, 4);
     }
 
@@ -921,9 +1182,91 @@ export class GolfScene extends Phaser.Scene {
       detail = parts.length > 0 ? parts.join(' + ') : 'LIGHT';
     }
 
-    this.windSpeedText.setText(`WIND ${mph} MPH`).setColor(windColorCss);
-    this.windDetailText.setText(detail);
-    this.vistaBadgeText.setText(this.currentScenery.label);
+    this.windSpeedText.setPosition(cx, y0 + 84).setText(`WIND ${mph} MPH`).setColor(windColorCss);
+    this.windDetailText.setPosition(cx, y0 + 101).setText(detail).setColor(pal.textMainCss);
+    this.vistaBadgeText.setPosition(cx, y0 + 121).setText(this.currentScenery.label).setColor(pal.textMutedCss);
+  }
+
+  private drawSkyBlimp(w: number, hy: number, dt: number): void {
+    const g = this.blimpGfx;
+    g.clear();
+    const pal = getTheme(this.themeId).phaser;
+    const quips = getHumorPack(this.themeId, this.companyName).golfBlimp;
+
+    // Gentle cruise across the sky, wrapping cleanly & cycling dry-humor banners
+    this.blimpX += dt * 19;
+    if (this.blimpX > w + 180) {
+      this.blimpX = -180;
+      this.blimpQuipIdx = (this.blimpQuipIdx + 1) % quips.length;
+    }
+
+    const bx = this.blimpX - this.camYaw * 95;
+    const by = Math.max(48, hy * 0.3) + Math.sin(this.animTime * 1.15) * 4.5;
+    if (by > hy - 34) {
+      this.blimpBannerText.setVisible(false);
+      return;
+    }
+
+    // Tail fins (upper, lower, center stabilizer)
+    g.fillStyle(pal.secondary, 0.92);
+    g.fillTriangle(bx - 76, by - 4, bx - 98, by - 22, bx - 54, by - 14);
+    g.fillTriangle(bx - 76, by + 4, bx - 98, by + 20, bx - 54, by + 13);
+    g.fillStyle(0x94a3b8, 0.95);
+    g.fillRect(bx - 96, by - 2, 22, 4);
+
+    // Gondola cabin underneath
+    g.fillStyle(0x0f172a, 0.96);
+    g.fillRoundedRect(bx - 16, by + 18, 34, 10, 4);
+    g.fillStyle(pal.primary, 0.8);
+    g.fillRect(bx - 11, by + 21, 24, 3);
+
+    // 3D Shaded Airship Envelope (shadow hull + sunlit upper crown)
+    g.fillStyle(0x1f2d4d, 0.96);
+    g.fillEllipse(bx, by + 2, 168, 44);
+    g.fillStyle(0xdbe8f8, 0.96);
+    g.fillEllipse(bx, by - 1, 164, 39);
+    g.fillStyle(0xffffff, 0.55);
+    g.fillEllipse(bx + 6, by - 10, 128, 13);
+    g.lineStyle(1.4, pal.primary, 0.65);
+    g.strokeEllipse(bx, by - 1, 164, 39);
+
+    // Nose cone & blinking aviation beacon
+    g.fillStyle(pal.secondary, 1);
+    g.fillCircle(bx + 82, by - 1, 3.2);
+    if (Math.sin(this.animTime * 5.2) > 0.25) {
+      g.fillStyle(pal.gold, 0.45);
+      g.fillCircle(bx - 94, by - 20, 6);
+      g.fillStyle(pal.gold, 1);
+      g.fillCircle(bx - 94, by - 20, 2.2);
+    }
+
+    // Glowing dark LED message board mounted along blimp hull
+    const boardW = 114;
+    const boardH = 15;
+    g.fillStyle(0x060b18, 0.94);
+    g.fillRoundedRect(bx - boardW / 2 + 4, by - boardH / 2 - 1, boardW, boardH, 4);
+    g.lineStyle(1, pal.primary, 0.65);
+    g.strokeRoundedRect(bx - boardW / 2 + 4, by - boardH / 2 - 1, boardW, boardH, 4);
+
+    // Subtle trailing tow-banner with full readable dry-humor zinger!
+    const quip = quips[this.blimpQuipIdx % quips.length];
+    const bannerW = Math.min(280, Math.max(150, quip.length * 6.2 + 20));
+    const bannerCx = bx - 106 - bannerW / 2;
+    const waveY = Math.sin(this.animTime * 3.1) * 2.4;
+
+    g.lineStyle(1.2, 0xcbd5e1, 0.6);
+    g.lineBetween(bx - 88, by, bannerCx + bannerW / 2, by + waveY);
+
+    g.fillStyle(0x071024, 0.88);
+    g.fillRoundedRect(bannerCx - bannerW / 2, by - 10 + waveY, bannerW, 20, 4);
+    g.lineStyle(1.2, pal.gold, 0.72);
+    g.strokeRoundedRect(bannerCx - bannerW / 2, by - 10 + waveY, bannerW, 20, 4);
+
+    this.blimpBannerText
+      .setPosition(bannerCx, by + waveY)
+      .setText(quip)
+      .setColor(pal.goldCss)
+      .setVisible(true);
   }
 
   private drawGroundCourse3D(
@@ -935,15 +1278,20 @@ export class GolfScene extends Phaser.Scene {
   ): void {
     const g = this.groundGfx;
     g.clear();
+    const pal = getTheme(this.themeId).phaser;
 
-    // 1. Directional-Lit 3D Rolling Terrain Mesh (Hills, Valleys & Mowed Fairway!)
-    // Drawn back-to-front (far rows -> near rows) so tall hills naturally occlude valleys behind them.
-    const rows = 26;
-    const cols = 10;
+    // Unified Back-to-Front 3D Ground Pass (Rough + Hills + Fairway + Water + Bunkers + Green + Tee Box)
+    // Drawing EVERY ground surface inside the exact same depth row loop guarantees:
+    // 1. Water, sand bunkers, and green stay 100% locked to the ground (ZERO camera parallax sliding!)
+    // 2. Nearer hills naturally occlude farther ponds, bunkers, fairway, and green!
+    const rows = 44;
+    const cols = 18;
     const startY = -12;
     const endY = hole.green_y + hole.green_ry + 56;
+    const fwEndY = hole.green_y + hole.green_ry + 10;
     const halfSpanX = 86;
     const halfFw = hole.fairway_width * 0.5;
+    const ripple = (Math.sin(this.animTime * 2.6) + 1) / 2;
 
     // Normalized sunlight direction coming from upper-left-front for rich 3D slope shading
     const lx = -0.52;
@@ -954,9 +1302,12 @@ export class GolfScene extends Phaser.Scene {
       const y0 = Phaser.Math.Linear(startY, endY, r / rows);
       const y1 = Phaser.Math.Linear(startY, endY, (r + 1) / rows);
       const ym = (y0 + y1) * 0.5;
+      const depthFrac = Phaser.Math.Clamp((ym - 70) / Math.max(120, endY - 50), 0, 1);
+      const fogT = depthFrac * depthFrac * 0.44;
       const fwCenterX = hole.green_x * Phaser.Math.Clamp(ym / hole.green_y, 0, 1);
       const fwHalfAtY = ym < 15 ? Math.min(halfFw, 9 + Math.max(0, ym) * 0.6) : halfFw;
 
+      // 1A. Directional-Lit 3D Terrain Rough & Hills Quads for Row r
       for (let c = 0; c < cols; c++) {
         const x0 = Phaser.Math.Linear(-halfSpanX, halfSpanX, c / cols);
         const x1 = Phaser.Math.Linear(-halfSpanX, halfSpanX, (c + 1) / cols);
@@ -967,7 +1318,6 @@ export class GolfScene extends Phaser.Scene {
         const h11 = this.terrainHeight(hole, x1, y1);
         const h01 = this.terrainHeight(hole, x0, y1);
 
-        // Compute quad surface normal for directional 3D hill shading
         const dzdx = ((h10 + h11) - (h00 + h01)) / Math.max(1, 2 * (x1 - x0));
         const dzdy = ((h01 + h11) - (h00 + h10)) / Math.max(1, 2 * (y1 - y0));
         const nx = -dzdx;
@@ -980,16 +1330,15 @@ export class GolfScene extends Phaser.Scene {
         const onFairway =
           ym <= hole.green_y + hole.green_ry + 12 && Math.abs(xm - fwCenterX) <= fwHalfAtY;
         const baseColor = onFairway
-          ? r % 2 === 0
-            ? 0x166345
-            : 0x1c7853
+          ? Math.floor(r / 2) % 2 === 0
+            ? pal.golfFairwayA
+            : pal.golfFairwayB
           : avgH > 2.4
-            ? 0x11493a
-            : 0x0b362b;
+            ? pal.golfRoughHigh
+            : pal.golfRough;
 
-        // Apply slope lighting + subtle elevation brightness boost
         const shadeFactor = Phaser.Math.Clamp(0.68 + ndotl * 0.44 + avgH * 0.025, 0.58, 1.38);
-        const litColor = shadeColor(baseColor, shadeFactor);
+        const litColor = blendColor(shadeColor(baseColor, shadeFactor), this.currentScenery.fogColor, fogT);
 
         const camPts = [
           this.worldToCam(x0, y0, h00),
@@ -1007,52 +1356,254 @@ export class GolfScene extends Phaser.Scene {
         g.fillStyle(litColor, 1);
         g.fillPoints(screenPts, true, true);
 
-        // Subtle sunlit ridge contour shimmer on prominent hills
         if (!onFairway && avgH > 3.2 && ndotl > 0.78) {
-          g.lineStyle(1, 0x4dff88, 0.14);
+          g.lineStyle(1, pal.green, 0.12);
           g.strokePoints(screenPts, true, true);
         }
       }
+
+      // 1B. Crisp Mowed Fairway Corridor Slice for Row r (subdivided across X to hug terrain exactly)
+      if (y0 < fwEndY) {
+        const fy1 = Math.min(y1, fwEndY);
+        const cx0 = hole.green_x * Phaser.Math.Clamp(y0 / hole.green_y, 0, 1);
+        const cx1 = hole.green_x * Phaser.Math.Clamp(fy1 / hole.green_y, 0, 1);
+        const w0 = y0 < 15 ? Math.min(halfFw, 9 + Math.max(0, y0) * 0.6) : halfFw;
+        const w1 = fy1 < 15 ? Math.min(halfFw, 9 + Math.max(0, fy1) * 0.6) : halfFw;
+        const cm = (cx0 + cx1) * 0.5;
+        const slopeY =
+          (this.terrainHeight(hole, cm, ym + 2) - this.terrainHeight(hole, cm, ym - 2)) * 0.25;
+        const rawStripe = shadeColor(
+          Math.floor(r / 2) % 2 === 0 ? pal.golfFairwayA : pal.golfFairwayB,
+          Phaser.Math.Clamp(1.0 - slopeY * 0.45, 0.76, 1.24),
+        );
+        const stripeCol = blendColor(rawStripe, this.currentScenery.fogColor, fogT);
+        const fwSegs = 4;
+        g.fillStyle(stripeCol, 0.94);
+        for (let k = 0; k < fwSegs; k++) {
+          const f0 = k / fwSegs;
+          const f1 = (k + 1) / fwSegs;
+          const ax0 = Phaser.Math.Linear(cx0 - w0, cx0 + w0, f0);
+          const ax1 = Phaser.Math.Linear(cx0 - w0, cx0 + w0, f1);
+          const bx0 = Phaser.Math.Linear(cx1 - w1, cx1 + w1, f0);
+          const bx1 = Phaser.Math.Linear(cx1 - w1, cx1 + w1, f1);
+          const camPts = [
+            this.worldToCam(ax0, y0, this.terrainHeight(hole, ax0, y0)),
+            this.worldToCam(ax1, y0, this.terrainHeight(hole, ax1, y0)),
+            this.worldToCam(bx1, fy1, this.terrainHeight(hole, bx1, fy1)),
+            this.worldToCam(bx0, fy1, this.terrainHeight(hole, bx0, fy1)),
+          ];
+          const clipped = this.clipPolygonNearPlane(camPts);
+          if (clipped.length < 3) continue;
+          const screenPts = clipped.map((cp) => {
+            const sp = this.camToScreen(cp);
+            return new Phaser.Geom.Point(sp.sx, sp.sy);
+          });
+          g.fillPoints(screenPts, true, true);
+        }
+      }
+
+      // 1C. Tee Box Pad (rendered cleanly inside matching row)
+      if (y0 <= 2.8 && y1 >= -3.2) {
+        const ty0 = Math.max(y0, -3.2);
+        const ty1 = Math.min(y1, 2.8);
+        if (ty1 > ty0) {
+          this.fillTerrainPolygon(
+            g,
+            hole,
+            [
+              { x: -4.4, y: ty0 },
+              { x: 4.4, y: ty0 },
+              { x: 4.4, y: ty1 },
+              { x: -4.4, y: ty1 },
+            ],
+            0x134f35,
+            1,
+            undefined,
+            0,
+            0,
+            0,
+          );
+          const innerY0 = Math.max(y0, -2.9);
+          const innerY1 = Math.min(y1, 2.5);
+          if (innerY1 > innerY0) {
+            this.fillTerrainPolygon(
+              g,
+              hole,
+              [
+                { x: -4.1, y: innerY0 },
+                { x: 4.1, y: innerY0 },
+                { x: 4.1, y: innerY1 },
+                { x: -4.1, y: innerY1 },
+              ],
+              0x259462,
+              1,
+              undefined,
+              0,
+              0,
+              0,
+            );
+          }
+        }
+      }
+
+      // 1D. Water Hazards & Sand Bunkers Sliced Into Row r (100% locked to exact ground elevation!)
+      for (const haz of hole.hazards) {
+        if (haz.kind === 'water') {
+          const bankCol = blendColor(0x072840, this.currentScenery.fogColor, fogT * 0.7);
+          const waterCol = blendColor(pal.golfWater, this.currentScenery.fogColor, fogT * 0.65);
+          const deepCol = blendColor(pal.golfWaterDeep, this.currentScenery.fogColor, fogT * 0.65);
+          this.drawEllipseRowSlice(g, hole, haz.x, haz.y, haz.rx + 1.3, haz.ry + 1.3, haz.rotation, y0, y1, bankCol, 1, {
+            xSubdivs: 4,
+          });
+          this.drawEllipseRowSlice(g, hole, haz.x, haz.y, haz.rx, haz.ry, haz.rotation, y0, y1, waterCol, 0.98, {
+            xSubdivs: 4,
+            strokeColor: pal.primary,
+            strokeWidth: 1.5,
+            strokeAlpha: 0.7,
+          });
+          this.drawEllipseRowSlice(
+            g,
+            hole,
+            haz.x,
+            haz.y,
+            haz.rx * 0.62,
+            haz.ry * 0.62,
+            haz.rotation,
+            y0,
+            y1,
+            deepCol,
+            0.52,
+            { xSubdivs: 3 },
+          );
+          const rScale = 0.36 + ripple * 0.34;
+          this.drawEllipseRowSlice(
+            g,
+            hole,
+            haz.x,
+            haz.y,
+            haz.rx * rScale,
+            haz.ry * rScale,
+            haz.rotation,
+            y0,
+            y1,
+            pal.primary,
+            0,
+            {
+              xSubdivs: 2,
+              strokeColor: 0x9ef9ff,
+              strokeWidth: 1.1,
+              strokeAlpha: 0.4 * (1 - ripple * 0.45),
+            },
+          );
+        } else {
+          const lipCol = blendColor(0x8f6b32, this.currentScenery.fogColor, fogT * 0.65);
+          const sandCol = blendColor(0xedd185, this.currentScenery.fogColor, fogT * 0.6);
+          const hiCol = blendColor(0xfae6ad, this.currentScenery.fogColor, fogT * 0.55);
+          this.drawEllipseRowSlice(g, hole, haz.x, haz.y, haz.rx + 1.0, haz.ry + 1.0, haz.rotation, y0, y1, lipCol, 1, {
+            xSubdivs: 4,
+          });
+          this.drawEllipseRowSlice(
+            g,
+            hole,
+            haz.x + 0.4,
+            haz.y - 0.3,
+            haz.rx * 0.94,
+            haz.ry * 0.9,
+            haz.rotation,
+            y0,
+            y1,
+            sandCol,
+            1,
+            { xSubdivs: 4 },
+          );
+          this.drawEllipseRowSlice(
+            g,
+            hole,
+            haz.x + 0.8,
+            haz.y - 0.6,
+            haz.rx * 0.62,
+            haz.ry * 0.56,
+            haz.rotation,
+            y0,
+            y1,
+            hiCol,
+            0.72,
+            { xSubdivs: 3 },
+          );
+        }
+      }
+
+      // 1E. Putting Green Apron, Green, Crown, Proximity Rings & Cup Sliced Into Row r
+      if (y1 >= hole.green_y - hole.green_ry - 3.5 && y0 <= hole.green_y + hole.green_ry + 3.5) {
+        const apronCol = blendColor(0x186c43, this.currentScenery.fogColor, fogT * 0.6);
+        const greenCol = blendColor(0x2fb56c, this.currentScenery.fogColor, fogT * 0.55);
+        const crownCol = blendColor(0x42cf7f, this.currentScenery.fogColor, fogT * 0.5);
+
+        this.drawEllipseRowSlice(
+          g,
+          hole,
+          hole.green_x,
+          hole.green_y,
+          hole.green_rx + 3.0,
+          hole.green_ry + 3.0,
+          0,
+          y0,
+          y1,
+          apronCol,
+          1,
+          { xSubdivs: 5 },
+        );
+        this.drawEllipseRowSlice(
+          g,
+          hole,
+          hole.green_x,
+          hole.green_y,
+          hole.green_rx,
+          hole.green_ry,
+          0,
+          y0,
+          y1,
+          greenCol,
+          1,
+          { xSubdivs: 5, strokeColor: pal.green, strokeWidth: 1.6, strokeAlpha: 0.7 },
+        );
+        this.drawEllipseRowSlice(
+          g,
+          hole,
+          hole.green_x - 1.5,
+          hole.green_y - 1.0,
+          hole.green_rx * 0.64,
+          hole.green_ry * 0.64,
+          0,
+          y0,
+          y1,
+          crownCol,
+          0.34,
+          { xSubdivs: 4 },
+        );
+
+        // Distance rings (10 ft, 25 ft, 45 ft) locked onto the green row slice
+        [10, 25, 45].forEach((ft, idx) => {
+          const rYd = ft / 3;
+          this.drawEllipseRowSlice(g, hole, hole.pin_x, hole.pin_y, rYd, rYd, 0, y0, y1, 0xffffff, 0, {
+            xSubdivs: 2,
+            strokeColor: 0xffffff,
+            strokeWidth: idx === 0 ? 1.4 : 1,
+            strokeAlpha: idx === 0 ? 0.48 : 0.22,
+          });
+        });
+
+        // Cup hole ellipse on green
+        this.drawEllipseRowSlice(g, hole, hole.pin_x, hole.pin_y, 0.55, 0.55, 0, y0, y1, 0x040812, 1, {
+          xSubdivs: 2,
+          strokeColor: 0xffffff,
+          strokeWidth: 1.2,
+          strokeAlpha: 0.9,
+        });
+      }
     }
 
-    // 2. Crisp Fairway Corridor Overlay (smooth mowed edges hugging the 3D hills)
-    const fwStripes = 24;
-    const fwEndY = hole.green_y + hole.green_ry + 10;
-    for (let i = fwStripes - 1; i >= 0; i--) {
-      const y0 = Phaser.Math.Linear(startY, fwEndY, i / fwStripes);
-      const y1 = Phaser.Math.Linear(startY, fwEndY, (i + 1) / fwStripes);
-      const cx0 = hole.green_x * Phaser.Math.Clamp(y0 / hole.green_y, 0, 1);
-      const cx1 = hole.green_x * Phaser.Math.Clamp(y1 / hole.green_y, 0, 1);
-      const w0 = y0 < 15 ? Math.min(halfFw, 9 + Math.max(0, y0) * 0.6) : halfFw;
-      const w1 = y1 < 15 ? Math.min(halfFw, 9 + Math.max(0, y1) * 0.6) : halfFw;
-
-      const ym = (y0 + y1) * 0.5;
-      const cm = (cx0 + cx1) * 0.5;
-      const slopeY =
-        (this.terrainHeight(hole, cm, ym + 2) - this.terrainHeight(hole, cm, ym - 2)) * 0.25;
-      const stripeCol = shadeColor(
-        i % 2 === 0 ? 0x176647 : 0x1e7d57,
-        Phaser.Math.Clamp(1.0 - slopeY * 0.45, 0.76, 1.24),
-      );
-      this.fillTerrainPolygon(
-        g,
-        hole,
-        [
-          { x: cx0 - w0, y: y0 },
-          { x: cx0 + w0, y: y0 },
-          { x: cx1 + w1, y: y1 },
-          { x: cx1 - w1, y: y1 },
-        ],
-        stripeCol,
-        0.92,
-        undefined,
-        0,
-        0,
-        0.04,
-      );
-    }
-
-    // 3. Subtle neon yardage lines across fairway (50, 100, 150 yds) hugging hill height
+    // 2. Subtle neon yardage lines across fairway (50, 100, 150 yds) hugging hill height
     const yardMarks = [50, 100, 150].filter((ym) => ym < hole.green_y - hole.green_ry - 4);
     while (this.yardLabels.length < yardMarks.length) {
       this.yardLabels.push(
@@ -1071,12 +1622,12 @@ export class GolfScene extends Phaser.Scene {
     this.yardLabels.forEach((lbl) => lbl.setVisible(false));
     yardMarks.forEach((ym, idx) => {
       const cx = hole.green_x * (ym / hole.green_y);
-      const lzL = this.terrainHeight(hole, cx - halfFw * 0.95, ym) + 0.08;
-      const lzR = this.terrainHeight(hole, cx + halfFw * 0.95, ym) + 0.08;
+      const lzL = this.terrainHeight(hole, cx - halfFw * 0.95, ym) + 0.04;
+      const lzR = this.terrainHeight(hole, cx + halfFw * 0.95, ym) + 0.04;
       const left = this.projectPoint(cx - halfFw * 0.95, ym, lzL);
       const right = this.projectPoint(cx + halfFw * 0.95, ym, lzR);
       if (left && right) {
-        g.lineStyle(1, 0x38f9ff, 0.22);
+        g.lineStyle(1, pal.primary, 0.22);
         g.lineBetween(left.sx, left.sy, right.sx, right.sy);
         if (left.fwd > 12 && left.fwd < 170) {
           this.yardLabels[idx]
@@ -1087,23 +1638,29 @@ export class GolfScene extends Phaser.Scene {
       }
     });
 
-    // 4. Shaded Tee Box Pad (slightly raised platform)
-    this.fillTerrainPolygon(
-      g,
-      hole,
-      [
-        { x: -4.4, y: -3.2 },
-        { x: 4.4, y: -3.2 },
-        { x: 4.4, y: 2.8 },
-        { x: -4.4, y: 2.8 },
-      ],
-      0x134f35,
-      1,
-      undefined,
-      0,
-      0,
-      0.02,
-    );
+    // 3. Subtle putting-green elevation contour grid hugging exact green height
+    const gridSteps = 5;
+    for (let i = -gridSteps + 1; i < gridSteps; i++) {
+      const gx = hole.green_x + (i / gridSteps) * hole.green_rx * 0.88;
+      const spanY = Math.sqrt(Math.max(0, 1 - Math.pow((i / gridSteps) * 0.88, 2))) * hole.green_ry * 0.88;
+      const gA = this.projectPoint(gx, hole.green_y - spanY, this.terrainHeight(hole, gx, hole.green_y - spanY) + 0.04);
+      const gB = this.projectPoint(gx, hole.green_y + spanY, this.terrainHeight(hole, gx, hole.green_y + spanY) + 0.04);
+      if (gA && gB) {
+        g.lineStyle(1, 0xa8ffcf, 0.14);
+        g.lineBetween(gA.sx, gA.sy, gB.sx, gB.sy);
+      }
+
+      const gy = hole.green_y + (i / gridSteps) * hole.green_ry * 0.88;
+      const spanX = Math.sqrt(Math.max(0, 1 - Math.pow((i / gridSteps) * 0.88, 2))) * hole.green_rx * 0.88;
+      const hA = this.projectPoint(hole.green_x - spanX, gy, this.terrainHeight(hole, hole.green_x - spanX, gy) + 0.04);
+      const hB = this.projectPoint(hole.green_x + spanX, gy, this.terrainHeight(hole, hole.green_x + spanX, gy) + 0.04);
+      if (hA && hB) {
+        g.lineStyle(1, 0xa8ffcf, 0.14);
+        g.lineBetween(hA.sx, hA.sy, hB.sx, hB.sy);
+      }
+    }
+
+    // Tee box border outline (cleanly around pad)
     this.fillTerrainPolygon(
       g,
       hole,
@@ -1114,164 +1671,11 @@ export class GolfScene extends Phaser.Scene {
         { x: -4.1, y: 2.5 },
       ],
       0x259462,
-      1,
-      0x38f9ff,
+      0,
+      pal.primary,
       1.6,
-      0.58,
-      0.08,
-    );
-
-    // 5. Shaded 3D Water Hazards & Sculpted Sand Bunkers
-    const ripple = (Math.sin(this.animTime * 2.6) + 1) / 2;
-    for (const h of hole.hazards) {
-      if (h.kind === 'water') {
-        this.fillTerrainPolygon(
-          g,
-          hole,
-          this.ellipseWorldPoints(h.x, h.y, h.rx + 1.4, h.ry + 1.4, h.rotation, 24),
-          0x072c4d,
-          1,
-          undefined,
-          0,
-          0,
-          0.04,
-        );
-        this.fillTerrainPolygon(
-          g,
-          hole,
-          this.ellipseWorldPoints(h.x, h.y, h.rx, h.ry, h.rotation, 24),
-          0x0c7ab3,
-          0.96,
-          0x38f9ff,
-          1.8,
-          0.78,
-          0.08,
-        );
-        // Deep water inner shade + sunlit shimmer reflection
-        this.fillTerrainPolygon(
-          g,
-          hole,
-          this.ellipseWorldPoints(h.x, h.y, h.rx * 0.62, h.ry * 0.62, h.rotation, 18),
-          0x094e7d,
-          0.55,
-          undefined,
-          0,
-          0,
-          0.09,
-        );
-        const rScale = 0.36 + ripple * 0.36;
-        this.fillTerrainPolygon(
-          g,
-          hole,
-          this.ellipseWorldPoints(h.x, h.y, h.rx * rScale, h.ry * rScale, h.rotation, 18),
-          0x38f9ff,
-          0.1,
-          0x9ef9ff,
-          1.2,
-          0.45 * (1 - ripple * 0.45),
-          0.1,
-        );
-      } else {
-        // Recessed bunker shadow lip + warm shaded sand floor
-        this.fillTerrainPolygon(
-          g,
-          hole,
-          this.ellipseWorldPoints(h.x, h.y, h.rx + 1.0, h.ry + 1.0, h.rotation, 20),
-          0x8f6b32,
-          1,
-          undefined,
-          0,
-          0,
-          0.05,
-        );
-        this.fillTerrainPolygon(
-          g,
-          hole,
-          this.ellipseWorldPoints(h.x + 0.4, h.y - 0.3, h.rx * 0.94, h.ry * 0.9, h.rotation, 20),
-          0xedd185,
-          1,
-          undefined,
-          0,
-          0,
-          0.08,
-        );
-        this.fillTerrainPolygon(
-          g,
-          hole,
-          this.ellipseWorldPoints(h.x + 0.8, h.y - 0.6, h.rx * 0.62, h.ry * 0.56, h.rotation, 16),
-          0xfae6ad,
-          0.75,
-          undefined,
-          0,
-          0,
-          0.09,
-        );
-      }
-    }
-
-    // 6. Elevated Putting Green Apron + Shaded Putting Green + Proximity Rings
-    this.fillTerrainPolygon(
-      g,
-      hole,
-      this.ellipseWorldPoints(hole.green_x, hole.green_y, hole.green_rx + 3.0, hole.green_ry + 3.0, 0, 28),
-      0x186c43,
-      1,
-      undefined,
-      0,
-      0,
-      0.06,
-    );
-    this.fillTerrainPolygon(
-      g,
-      hole,
-      this.ellipseWorldPoints(hole.green_x, hole.green_y, hole.green_rx, hole.green_ry, 0, 30),
-      0x2fb56c,
-      1,
-      0x4dff88,
-      1.8,
-      0.7,
-      0.1,
-    );
-    // Sunlit inner green crown highlight
-    this.fillTerrainPolygon(
-      g,
-      hole,
-      this.ellipseWorldPoints(hole.green_x - 1.5, hole.green_y - 1.0, hole.green_rx * 0.64, hole.green_ry * 0.64, 0, 22),
-      0x42cf7f,
-      0.35,
-      undefined,
-      0,
-      0,
-      0.11,
-    );
-
-    // Distance rings (10 ft, 25 ft, 45 ft) hugging green slope
-    [10, 25, 45].forEach((ft, idx) => {
-      const rYd = ft / 3;
-      this.fillTerrainPolygon(
-        g,
-        hole,
-        this.ellipseWorldPoints(hole.pin_x, hole.pin_y, rYd, rYd, 0, 24),
-        0xffffff,
-        0,
-        0xffffff,
-        idx === 0 ? 1.5 : 1,
-        idx === 0 ? 0.48 : 0.22,
-        0.12,
-      );
-    });
-
-    // Cup hole ellipse on green
-    this.fillTerrainPolygon(
-      g,
-      hole,
-      this.ellipseWorldPoints(hole.pin_x, hole.pin_y, 0.52, 0.52, 0, 14),
-      0x040812,
-      1,
-      0xffffff,
-      1.2,
-      0.9,
-      0.13,
+      0.55,
+      0.02,
     );
 
     // 7. Aiming Sightline on Fairway hugging terrain height
@@ -1358,39 +1762,41 @@ export class GolfScene extends Phaser.Scene {
       }
     }
 
-    // 2. 3D Shaded Pine Trees (planted right on 3D hill elevation with dual-tone directional lighting!)
+    // 2. 3D Shaded Seasonal Trees (planted on 3D hill elevation with directional lighting + distance fog)
+    const pal = getTheme(this.themeId).phaser;
     for (const tree of hole.trees) {
       const tz = this.terrainHeight(hole, tree.x, tree.y);
       const base = this.projectPoint(tree.x, tree.y, tz);
       const top = this.projectPoint(tree.x, tree.y, tz + tree.height);
-      if (!base || !top) continue;
-      const heightPx = Math.max(6, base.sy - top.sy);
-      const radiusPx = Math.max(4, tree.radius * base.scale * 0.85);
+      if (!base || !top || base.fwd < 5.0) continue;
+      const heightPx = Phaser.Math.Clamp(base.sy - top.sy, 6, 300);
+      const radiusPx = Phaser.Math.Clamp(tree.radius * base.scale * 0.85, 4, 110);
       items.push({
         depth: base.fwd,
         draw: () => {
           // Cast directional ground shadow
-          g.fillStyle(0x04120e, 0.46);
-          g.fillEllipse(base.sx + radiusPx * 0.34, base.sy + 2, radiusPx * 1.9, radiusPx * 0.48);
+          g.fillStyle(0x04120e, 0.44);
+          g.fillEllipse(base.sx + radiusPx * 0.34, base.sy + 2, radiusPx * 1.9, radiusPx * 0.46);
           // Shaded trunk
           const trunkW = Math.max(2, radiusPx * 0.24);
           g.fillStyle(0x3a2216, 1);
           g.fillRect(base.sx - trunkW / 2, base.sy - heightPx * 0.28, trunkW, heightPx * 0.28);
           g.fillStyle(0x5c3a28, 1);
           g.fillRect(base.sx - trunkW / 2, base.sy - heightPx * 0.28, trunkW * 0.45, heightPx * 0.28);
-          // 3 tiered 3D shaded pine layers (sunlit left half + shadowed right half!)
+          // 3 tiered 3D shaded seasonal pine layers (sunlit left half + shadowed right half + fog)
+          const fogT = Phaser.Math.Clamp((base.fwd - 65) / 180, 0, 0.42);
           const layers = [
-            { yFrac: 0.22, hFrac: 0.42, wFrac: 1.0, lit: 0x166e4e, dark: 0x0a3d2b },
-            { yFrac: 0.45, hFrac: 0.38, wFrac: 0.78, lit: 0x229164, dark: 0x10543a },
-            { yFrac: 0.67, hFrac: 0.34, wFrac: 0.54, lit: 0x34bd80, dark: 0x186e4b },
+            { yFrac: 0.22, hFrac: 0.42, wFrac: 1.0, lit: shadeColor(pal.golfTreeLit, 0.84), dark: pal.golfTreeDark },
+            { yFrac: 0.45, hFrac: 0.38, wFrac: 0.78, lit: pal.golfTreeLit, dark: shadeColor(pal.golfTreeDark, 1.18) },
+            { yFrac: 0.67, hFrac: 0.34, wFrac: 0.54, lit: pal.golfTreeTip, dark: shadeColor(pal.golfTreeLit, 0.78) },
           ];
           for (const l of layers) {
             const ly = base.sy - heightPx * l.yFrac;
             const lh = heightPx * l.hFrac;
             const lw = radiusPx * l.wFrac;
-            g.fillStyle(l.dark, 1);
+            g.fillStyle(blendColor(l.dark, this.currentScenery.fogColor, fogT), 1);
             g.fillTriangle(base.sx, ly, base.sx + lw, ly, base.sx, ly - lh);
-            g.fillStyle(l.lit, 1);
+            g.fillStyle(blendColor(l.lit, this.currentScenery.fogColor, fogT), 1);
             g.fillTriangle(base.sx - lw, ly, base.sx, ly, base.sx, ly - lh);
           }
         },
@@ -1624,9 +2030,9 @@ export class GolfScene extends Phaser.Scene {
     this.fxGfx.clear();
     for (const b of this.activeBursts) {
       const pt = this.projectPoint(b.x, b.y, b.z);
-      if (!pt) continue;
+      if (!pt || pt.fwd < 4.0) continue;
       const p = b.age / b.maxAge;
-      const rPx = Math.max(6, b.maxRadiusYds * p * pt.scale);
+      const rPx = Phaser.Math.Clamp(b.maxRadiusYds * p * pt.scale, 6, 130);
       this.fxGfx.lineStyle(3 * (1 - p) + 1, b.color, 1 - p);
       this.fxGfx.strokeEllipse(pt.sx, pt.sy, rPx * 2, rPx * 0.85);
     }
@@ -1639,89 +2045,133 @@ export class GolfScene extends Phaser.Scene {
   private drawMeterHud(hole: GolfHole): void {
     const g = this.meterGfx;
     g.clear();
+    const pal = getTheme(this.themeId).phaser;
 
-    const panelW = 368;
-    const panelH = 152;
-    const barW = 322;
-    const barH = 18;
+    const panelW = 404;
+    const panelH = 176;
+    const barW = 356;
+    const barH = 20;
     const barX = -barW / 2;
 
-    g.fillStyle(0x060d1f, 0.9);
-    g.fillRoundedRect(-panelW / 2, -panelH / 2 - 4, panelW, panelH, 14);
-    g.lineStyle(2, this.meterStage === 'power' ? 0x38f9ff : 0xff2e88, 0.92);
-    g.strokeRoundedRect(-panelW / 2, -panelH / 2 - 4, panelW, panelH, 14);
+    const isPower = this.meterStage === 'power';
+    const isAim = this.meterStage === 'aim';
+    const borderCol = isPower ? pal.primary : pal.secondary;
 
-    // METER 1: STRENGTH TO PIN
-    const powerVal = this.meterStage === 'power' ? this.evalPowerMeter() : this.lockedPower;
-    const powerY = -22;
+    drawArcadeBezel(g, -panelW / 2, -panelH / 2 - 4, panelW, panelH, borderCol, pal, 14, true);
 
-    g.fillStyle(0x152547, 1);
-    g.fillRoundedRect(barX, powerY, barW, barH, 6);
+    // Subtle header divider line
+    g.lineStyle(1, 0xffffff, 0.08);
+    g.lineBetween(barX, -57, barX + barW, -57);
 
-    const fillColor = powerVal > 0.92 ? 0xff4d6d : powerVal > 0.72 ? 0x4dff88 : 0x38f9ff;
-    g.fillStyle(fillColor, 0.92);
-    g.fillRoundedRect(barX + 2, powerY + 2, Math.max(4, (barW - 4) * powerVal), barH - 4, 4);
+    // Subtle lock-in confirmation flash on Step 1 -> Step 2 transition
+    if (this.lockFlash > 0.02) {
+      g.fillStyle(pal.gold, this.lockFlash * 0.14);
+      g.fillRoundedRect(-panelW / 2 + 3, -panelH / 2 - 1, panelW - 6, panelH - 6, 12);
+    }
 
-    // Golden pin-distance target tick at 80%
-    const pinTargetX = barX + barW * 0.8;
-    g.lineStyle(2.5, 0xffd93d, 1);
-    g.lineBetween(pinTargetX, powerY - 5, pinTargetX, powerY + barH + 5);
+    // METER 1: STRENGTH TO PIN (segmented LED meter with 80% PIN calibration marker)
+    const powerVal = isPower ? this.evalPowerMeter() : this.lockedPower;
+    const powerY = -30;
+    drawSegmentedMeter(g, {
+      x: barX,
+      y: powerY,
+      w: barW,
+      h: barH,
+      value: powerVal,
+      segments: 26,
+      active: isPower,
+      locked: !isPower,
+      palette: pal,
+      sweetSpot: { start: 0.72, end: 0.86 },
+      targetTick: 0.8,
+    });
 
-    const pNeedleX = barX + barW * powerVal;
-    g.fillStyle(0xffffff, 1);
-    g.fillRect(pNeedleX - 2.5, powerY - 4, 5, barH + 8);
+    // METER 2: AIM TO PIN (centered bidirectional gauge with center sweet-spot)
+    const aimVal = isAim ? this.evalAimMeter() : isPower ? 0 : this.lockedAim;
+    const aimY = 26;
+    drawCenterZeroMeter(g, {
+      x: barX,
+      y: aimY,
+      w: barW,
+      h: barH,
+      value: aimVal,
+      active: isAim,
+      locked: this.meterStage === 'submitted',
+      palette: pal,
+      needleColor: pal.secondary,
+      centerZoneFrac: 0.13,
+      ticks: 9,
+    });
 
-    // METER 2: AIM TO PIN
-    const aimVal =
-      this.meterStage === 'aim' ? this.evalAimMeter() : this.meterStage === 'power' ? 0 : this.lockedAim;
-    const aimY = 24;
-
-    g.fillStyle(0x152547, 1);
-    g.fillRoundedRect(barX, aimY, barW, barH, 6);
-
-    g.fillStyle(0x4dff88, 0.35);
-    g.fillRect(-24, aimY + 2, 48, barH - 4);
-    g.lineStyle(2, 0xffd93d, 0.95);
-    g.lineBetween(0, aimY - 4, 0, aimY + barH + 4);
-
-    const aNeedleX = aimVal * (barW / 2 - 6);
-    g.fillStyle(this.meterStage === 'aim' ? 0xff2e88 : 0x93a9d1, 1);
-    g.fillRect(aNeedleX - 3, aimY - 4, 6, barH + 8);
-
+    // Dynamic text hierarchy (active row bright, inactive row cleanly subdued)
     const estYds = Math.round(hole.max_club_distance_yds * (0.18 + 0.82 * powerVal));
-    this.powerValueText.setText(`STRENGTH: ${Math.round(powerVal * 100)}% (~${estYds} YDS)`);
-    this.aimValueText.setText(
-      this.meterStage === 'power'
-        ? 'AIM TO PIN: NEXT'
-        : `AIM: ${aimVal < -0.06 ? `${Math.abs(Math.round(aimVal * 19))}° LEFT` : aimVal > 0.06 ? `${Math.round(aimVal * 19)}° RIGHT` : 'DEAD CENTER'}`,
-    );
-    this.meterTitleText.setText(
-      this.meterStage === 'power'
-        ? 'STEP 1 / 2 • LOCK STRENGTH TO PIN'
-        : 'STEP 2 / 2 • LOCK AIM TO PIN',
-    );
-    this.meterTitleText.setColor(this.meterStage === 'power' ? '#38f9ff' : '#ff2e88');
+    this.meterStepText
+      .setText(isPower ? 'STEP 1/2' : 'STEP 2/2')
+      .setBackgroundColor(isPower ? pal.primaryCss : pal.secondaryCss);
+    this.meterTitleText
+      .setText(isPower ? 'LOCK STRENGTH TO PIN' : 'LOCK AIM TO PIN')
+      .setColor(isPower ? pal.primaryCss : pal.secondaryCss);
+
+    this.powerRowLabel
+      .setText(isPower ? 'STRENGTH' : 'STRENGTH ✓')
+      .setColor(isPower ? pal.textMainCss : pal.greenCss);
+    this.powerValueText
+      .setText(`${Math.round(powerVal * 100)}% • ~${estYds} YDS`)
+      .setColor(isPower ? pal.goldCss : pal.textMutedCss);
+    this.pinTickLabel.setColor(pal.goldCss).setAlpha(isPower ? 1 : 0.6);
+
+    this.aimRowLabel
+      .setText('AIM TO PIN')
+      .setColor(isAim ? pal.textMainCss : pal.textMutedCss);
+    this.aimValueText
+      .setText(
+        isPower
+          ? 'NEXT'
+          : aimVal < -0.06
+            ? `${Math.abs(Math.round(aimVal * 19))}° LEFT`
+            : aimVal > 0.06
+              ? `${Math.round(aimVal * 19)}° RIGHT`
+              : 'DEAD CENTER',
+      )
+      .setColor(
+        isPower
+          ? pal.textMutedCss
+          : Math.abs(aimVal) <= 0.13
+            ? pal.greenCss
+            : pal.secondaryCss,
+      );
+
+    this.meterHintText.setColor(pal.textMutedCss);
   }
 
   private drawMinimap(hole: GolfHole): void {
     const g = this.minimapGfx;
     g.clear();
-    const mapW = 108;
-    const mapH = 186;
+    const pal = getTheme(this.themeId).phaser;
+    const mapW = 116;
+    const mapH = 196;
     const x0 = this.scale.width - mapW - 14;
     const y0 = 14;
 
-    g.fillStyle(0x060d1f, 0.82);
-    g.fillRoundedRect(x0, y0, mapW, mapH, 10);
-    g.lineStyle(1.5, 0x38f9ff, 0.65);
-    g.strokeRoundedRect(x0, y0, mapW, mapH, 10);
+    drawArcadeBezel(g, x0, y0, mapW, mapH, pal.primary, pal, 11, false);
+    this.minimapTitleText?.setPosition(x0 + mapW / 2, y0 + 7).setColor(pal.textMutedCss);
+
+    // Inner tactical chart surface
+    g.fillStyle(0x061320, 0.85);
+    g.fillRoundedRect(x0 + 6, y0 + 22, mapW - 12, mapH - 28, 7);
+
+    // Subtle distance grid lines
+    g.lineStyle(1, pal.primary, 0.1);
+    for (let gy = y0 + 52; gy < y0 + mapH - 18; gy += 34) {
+      g.lineBetween(x0 + 10, gy, x0 + mapW - 10, gy);
+    }
 
     const teeM = this.ydToMinimap(0, 0);
     const greenM = this.ydToMinimap(hole.green_x, hole.green_y);
     const pinM = this.ydToMinimap(hole.pin_x, hole.pin_y);
     if (!teeM || !greenM || !pinM) return;
 
-    g.lineStyle(14, 0x1a684a, 0.9);
+    g.lineStyle(15, 0x1a684a, 0.92);
     g.lineBetween(teeM.x, teeM.y, greenM.x, greenM.y);
 
     for (const h of hole.hazards) {
@@ -1731,26 +2181,28 @@ export class GolfScene extends Phaser.Scene {
       g.fillEllipse(m.x, m.y, Math.max(8, h.rx * 1.05), Math.max(6, h.ry * 1.05));
     }
 
-    g.fillStyle(0x4dff88, 0.85);
+    g.fillStyle(pal.green, 0.88);
     g.fillEllipse(greenM.x, greenM.y, hole.green_rx * 1.15, hole.green_ry * 1.15);
-    g.fillStyle(0xff2e88, 1);
-    g.fillCircle(pinM.x, pinM.y, 3.5);
+    g.fillStyle(pal.secondary, 1);
+    g.fillCircle(pinM.x, pinM.y, 3.6);
+    g.lineStyle(1.2, 0xffffff, 0.85);
+    g.strokeCircle(pinM.x, pinM.y, 3.6);
 
-    g.fillStyle(0x38f9ff, 1);
-    g.fillCircle(teeM.x, teeM.y, 3);
+    g.fillStyle(pal.primary, 1);
+    g.fillCircle(teeM.x, teeM.y, 3.2);
   }
 
   private ydToMinimap(xYd: number, yYd: number): { x: number; y: number } | null {
     if (!this.scale) return null;
-    const mapW = 108;
-    const mapH = 186;
+    const mapW = 116;
+    const mapH = 196;
     const x0 = this.scale.width - mapW - 14;
     const y0 = 14;
     const mx = x0 + mapW / 2 + xYd * 0.68;
-    const my = y0 + mapH - 20 - yYd * 0.68;
+    const my = y0 + mapH - 18 - yYd * 0.66;
     return {
-      x: Phaser.Math.Clamp(mx, x0 + 6, x0 + mapW - 6),
-      y: Phaser.Math.Clamp(my, y0 + 6, y0 + mapH - 6),
+      x: Phaser.Math.Clamp(mx, x0 + 10, x0 + mapW - 10),
+      y: Phaser.Math.Clamp(my, y0 + 26, y0 + mapH - 10),
     };
   }
 }

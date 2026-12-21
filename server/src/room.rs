@@ -1,10 +1,13 @@
+use crate::games::apples::{ApplesMatch, ApplesPlayerMeta};
 use crate::games::bowling::{BowlingMatch, BowlingPlayerMeta};
 use crate::games::golf::{GolfMatch, GolfPlayerMeta};
 use crate::games::poker::{PokerMatch, PokerPlayerMeta};
 use crate::games::racing::{RacingMatch, RacingPlayerMeta};
+use crate::games::scattergories::{ScatterPlayerMeta, ScattergoriesMatch};
 use crate::protocol::{
-    BowlingPhase, GameKind, GolfPhase, MemberRole, MemberView, PokerPhase, RacingPhase, RoomConfig,
-    RoomPhase, RoomSnapshot, ServerMessage, ThemeId, MAX_ROOM_PLAYERS,
+    ApplesPhase, BowlingPhase, GameKind, GolfPhase, MemberRole, MemberView, PokerPhase,
+    RacingPhase, RoomConfig, RoomPhase, RoomSnapshot, ScatterPhase, ServerMessage, ThemeId,
+    MAX_ROOM_PLAYERS,
 };
 use rand::Rng;
 use std::collections::HashMap;
@@ -89,6 +92,8 @@ pub struct Room {
     pub bowling: Option<BowlingMatch>,
     pub racing: Option<RacingMatch>,
     pub poker: Option<PokerMatch>,
+    pub scattergories: Option<ScattergoriesMatch>,
+    pub apples: Option<ApplesMatch>,
     pub color_cursor: usize,
     pub last_activity_ms: u64,
 }
@@ -104,6 +109,8 @@ impl Room {
             bowling: None,
             racing: None,
             poker: None,
+            scattergories: None,
+            apples: None,
             color_cursor: 0,
             last_activity_ms: now_ms(),
         }
@@ -264,6 +271,8 @@ impl Room {
             return Err("That arcade cabinet is scheduled for the next phase — try Golf or Bowling!".into());
         }
 
+        self.award_cup_points_if_needed();
+
         let active_members: Vec<&Member> = self
             .members
             .iter()
@@ -279,6 +288,8 @@ impl Room {
         self.bowling = None;
         self.racing = None;
         self.poker = None;
+        self.scattergories = None;
+        self.apples = None;
 
         match self.config.selected_game {
             GameKind::Golf => {
@@ -334,6 +345,32 @@ impl Room {
                     .collect();
                 self.poker = Some(PokerMatch::new(players, now));
             }
+            GameKind::Scattergories => {
+                let players: Vec<ScatterPlayerMeta> = active_members
+                    .iter()
+                    .map(|m| ScatterPlayerMeta {
+                        id: m.id.clone(),
+                        name: m.name.clone(),
+                        initials: m.initials.clone(),
+                        color: m.color.clone(),
+                        is_bot: false,
+                    })
+                    .collect();
+                self.scattergories = Some(ScattergoriesMatch::new(self.config.theme, players, now));
+            }
+            GameKind::ApplesToApples => {
+                let players: Vec<ApplesPlayerMeta> = active_members
+                    .iter()
+                    .map(|m| ApplesPlayerMeta {
+                        id: m.id.clone(),
+                        name: m.name.clone(),
+                        initials: m.initials.clone(),
+                        color: m.color.clone(),
+                        is_bot: false,
+                    })
+                    .collect();
+                self.apples = Some(ApplesMatch::new(self.config.theme, players, now));
+            }
         }
 
         self.phase = RoomPhase::InGame;
@@ -350,7 +387,25 @@ impl Room {
         self.bowling = None;
         self.racing = None;
         self.poker = None;
+        self.scattergories = None;
+        self.apples = None;
         self.phase = RoomPhase::Lobby;
+        self.last_activity_ms = now_ms();
+        Ok(())
+    }
+
+    pub fn show_podium(&mut self, requester_id: &str) -> Result<(), String> {
+        if !self.is_host(requester_id) {
+            return Err("Only the room host can launch the Cup Podium ceremony.".into());
+        }
+        self.award_cup_points_if_needed();
+        self.golf = None;
+        self.bowling = None;
+        self.racing = None;
+        self.poker = None;
+        self.scattergories = None;
+        self.apples = None;
+        self.phase = RoomPhase::Podium;
         self.last_activity_ms = now_ms();
         Ok(())
     }
@@ -400,6 +455,28 @@ impl Room {
                 poker.cup_awarded = true;
             }
         }
+        if let Some(sc) = &mut self.scattergories {
+            if sc.phase == ScatterPhase::MatchComplete && !sc.cup_awarded {
+                let awards = sc.cup_awards();
+                for (pid, pts) in awards {
+                    if let Some(member) = self.members.iter_mut().find(|m| m.id == pid) {
+                        member.cup_points += pts;
+                    }
+                }
+                sc.cup_awarded = true;
+            }
+        }
+        if let Some(ap) = &mut self.apples {
+            if ap.phase == ApplesPhase::MatchComplete && !ap.cup_awarded {
+                let awards = ap.cup_awards();
+                for (pid, pts) in awards {
+                    if let Some(member) = self.members.iter_mut().find(|m| m.id == pid) {
+                        member.cup_points += pts;
+                    }
+                }
+                ap.cup_awarded = true;
+            }
+        }
     }
 
     pub fn snapshot_for(&self, viewer_id: &str) -> RoomSnapshot {
@@ -421,12 +498,17 @@ impl Room {
             bowling: self.bowling.as_ref().map(|b| b.snapshot(now)),
             racing: self.racing.as_ref().map(|r| r.snapshot(now)),
             poker: self.poker.as_ref().map(|p| p.snapshot_for(viewer_id, now)),
+            scattergories: self
+                .scattergories
+                .as_ref()
+                .map(|s| s.snapshot_for(viewer_id, now)),
+            apples: self.apples.as_ref().map(|a| a.snapshot_for(viewer_id, now)),
         }
     }
 
     pub fn broadcast_state(&self) {
-        if self.poker.is_some() {
-            // Privacy-critical: send each member their own filtered snapshot so hole cards never leak!
+        if self.poker.is_some() || self.scattergories.is_some() || self.apples.is_some() {
+            // Per-viewer filtered snapshot so private hands, answers & votes stay scoped to each viewer!
             for member in &self.members {
                 let msg = ServerMessage::RoomState {
                     room: self.snapshot_for(&member.id),
@@ -491,7 +573,7 @@ impl RoomManager {
             company_name.trim().chars().take(32).collect()
         };
         let clean_event = if event_name.trim().is_empty() {
-            "HOLIDAY CUP '84".to_string()
+            "ARCADE CUP '84".to_string()
         } else {
             event_name.trim().chars().take(36).collect()
         };
@@ -523,7 +605,19 @@ impl RoomManager {
             let bowl_changed = room.bowling.as_mut().map(|b| b.tick(now)).unwrap_or(false);
             let race_changed = room.racing.as_mut().map(|r| r.tick(now)).unwrap_or(false);
             let poker_changed = room.poker.as_mut().map(|p| p.tick(now)).unwrap_or(false);
-            if golf_changed || bowl_changed || race_changed || poker_changed {
+            let sc_changed = room
+                .scattergories
+                .as_mut()
+                .map(|s| s.tick(now))
+                .unwrap_or(false);
+            let ap_changed = room.apples.as_mut().map(|a| a.tick(now)).unwrap_or(false);
+            if golf_changed
+                || bowl_changed
+                || race_changed
+                || poker_changed
+                || sc_changed
+                || ap_changed
+            {
                 room.award_cup_points_if_needed();
                 room.broadcast_state();
             }

@@ -8,6 +8,7 @@ interface PokerHudProps {
   myId: string | null;
   onAction: (action: PokerActionPayload) => void;
   onNextHand: () => void;
+  onPlayAgain: () => void;
   onReturnToLobby: () => void;
 }
 
@@ -16,6 +17,7 @@ export function PokerHud({
   myId,
   onAction,
   onNextHand,
+  onPlayAgain,
   onReturnToLobby,
 }: PokerHudProps) {
   const poker = room.poker;
@@ -44,25 +46,18 @@ export function PokerHud({
     setRaiseAmount(minRaiseTotal);
   }, [minRaiseTotal, poker?.hand_number, poker?.phase]);
 
-  if (!poker) return null;
-
   const me: MemberView | undefined = room.members.find((m) => m.id === myId);
   const isHost = Boolean(me?.is_host);
   const isSpectator = !mySeat;
   const isMyTurn =
+    Boolean(poker) &&
     mySeat !== null &&
-    poker.active_player_id === myId &&
-    poker.phase !== 'showdown' &&
-    poker.phase !== 'match_complete';
+    poker!.active_player_id === myId &&
+    poker!.phase !== 'showdown' &&
+    poker!.phase !== 'match_complete';
 
-  const toCall = mySeat ? Math.max(0, poker.current_bet - mySeat.current_bet) : 0;
-  const canRaise = isMyTurn && maxBetTotal > poker.current_bet;
-  const activeSeat = poker.seats.find((s) => s.is_active);
-
-  const serverNowEst = nowMs + clockOffsetMs;
-  const secondsLeft = poker.phase_ends_at_ms
-    ? Math.max(0, Math.ceil((poker.phase_ends_at_ms - serverNowEst) / 1000))
-    : null;
+  const toCall = poker && mySeat ? Math.max(0, poker.current_bet - mySeat.current_bet) : 0;
+  const canRaise = Boolean(poker) && isMyTurn && maxBetTotal > (poker?.current_bet ?? 0);
 
   const dispatchAction = (payload: PokerActionPayload) => {
     if (payload.action === 'fold') sound.play('fold_whoosh');
@@ -70,6 +65,35 @@ export function PokerHud({
     else sound.play('chip_bet');
     onAction(payload);
   };
+
+  // Tactile arcade keyboard shortcuts during your turn: [F] Fold, [C] Check/Call, [R] Raise
+  useEffect(() => {
+    if (!isMyTurn) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const k = e.key.toLowerCase();
+      if (k === 'f') {
+        dispatchAction({ action: 'fold' });
+      } else if (k === 'c') {
+        dispatchAction(toCall === 0 ? { action: 'check' } : { action: 'call' });
+      } else if (k === 'r' && canRaise) {
+        dispatchAction({
+          action: 'raise',
+          total_bet: Math.min(maxBetTotal, Math.max(minRaiseTotal, raiseAmount)),
+        });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isMyTurn, toCall, canRaise, maxBetTotal, minRaiseTotal, raiseAmount]);
+
+  if (!poker) return null;
+
+  const activeSeat = poker.seats.find((s) => s.is_active);
+  const serverNowEst = nowMs + clockOffsetMs;
+  const secondsLeft = poker.phase_ends_at_ms
+    ? Math.max(0, Math.ceil((poker.phase_ends_at_ms - serverNowEst) / 1000))
+    : null;
 
   const rankedSeats = [...poker.seats].sort((a, b) => b.chips - a.chips);
 
@@ -211,11 +235,16 @@ export function PokerHud({
                 </tbody>
               </table>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 18 }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
                 {isHost ? (
-                  <button type="button" className="btn btn-primary" onClick={onReturnToLobby}>
-                    RETURN TO ROOM LOBBY
-                  </button>
+                  <>
+                    <button type="button" className="btn btn-secondary" onClick={onPlayAgain}>
+                      ↻ DEAL NEW TABLE
+                    </button>
+                    <button type="button" className="btn btn-primary" onClick={onReturnToLobby}>
+                      RETURN TO ROOM LOBBY
+                    </button>
+                  </>
                 ) : (
                   <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                     Waiting for host to return to lobby...
@@ -236,8 +265,9 @@ export function PokerHud({
               className="btn btn-ghost"
               style={{ borderColor: 'rgba(255,77,109,0.6)', color: '#ff8da1' }}
               onClick={() => dispatchAction({ action: 'fold' })}
+              title="Shortcut: F"
             >
-              FOLD
+              FOLD [F]
             </button>
 
             {toCall === 0 ? (
@@ -245,16 +275,18 @@ export function PokerHud({
                 type="button"
                 className="btn btn-primary"
                 onClick={() => dispatchAction({ action: 'check' })}
+                title="Shortcut: C"
               >
-                CHECK
+                CHECK [C]
               </button>
             ) : (
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={() => dispatchAction({ action: 'call' })}
+                title="Shortcut: C"
               >
-                {toCall >= (mySeat?.chips ?? 0) ? `CALL ALL-IN ($${mySeat?.chips ?? 0})` : `CALL $${toCall}`}
+                {toCall >= (mySeat?.chips ?? 0) ? `CALL ALL-IN ($${mySeat?.chips ?? 0})` : `CALL $${toCall} [C]`}
               </button>
             )}
 

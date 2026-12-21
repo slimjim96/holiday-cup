@@ -425,6 +425,21 @@ async fn handle_client_message(
             }
         }
 
+        ClientMessage::ShowPodium => {
+            let Some(code) = current_room_code.as_ref() else {
+                return;
+            };
+            let mut mgr = state.rooms.lock().await;
+            if let Some(room) = mgr.rooms.get_mut(code) {
+                match room.show_podium(member_id) {
+                    Ok(()) => room.broadcast_state(),
+                    Err(e) => {
+                        let _ = tx.send(ServerMessage::Error { message: e });
+                    }
+                }
+            }
+        }
+
         ClientMessage::GolfSubmitShot { power, aim } => {
             let Some(code) = current_room_code.as_ref() else {
                 return;
@@ -581,6 +596,135 @@ async fn handle_client_message(
                         .map(|p| p.manual_next_hand(now_ms()))
                         .unwrap_or(false);
                     if changed {
+                        room.award_cup_points_if_needed();
+                        room.broadcast_state();
+                    }
+                }
+            }
+        }
+
+        ClientMessage::ScatterSubmitAnswers { answers } => {
+            let Some(code) = current_room_code.as_ref() else {
+                return;
+            };
+            let mut mgr = state.rooms.lock().await;
+            if let Some(room) = mgr.rooms.get_mut(code) {
+                if let Some(sc) = &mut room.scattergories {
+                    match sc.submit_answers(member_id, answers, now_ms()) {
+                        Ok(()) => room.broadcast_state(),
+                        Err(e) => {
+                            let _ = tx.send(ServerMessage::Error { message: e });
+                        }
+                    }
+                }
+            }
+        }
+
+        ClientMessage::ScatterToggleObjection {
+            category_index,
+            target_player_id,
+        } => {
+            let Some(code) = current_room_code.as_ref() else {
+                return;
+            };
+            let mut mgr = state.rooms.lock().await;
+            if let Some(room) = mgr.rooms.get_mut(code) {
+                if let Some(sc) = &mut room.scattergories {
+                    match sc.toggle_objection(member_id, category_index, &target_player_id) {
+                        Ok(()) => room.broadcast_state(),
+                        Err(e) => {
+                            let _ = tx.send(ServerMessage::Error { message: e });
+                        }
+                    }
+                }
+            }
+        }
+
+        ClientMessage::ScatterAdvance => {
+            let Some(code) = current_room_code.as_ref() else {
+                return;
+            };
+            let mut mgr = state.rooms.lock().await;
+            if let Some(room) = mgr.rooms.get_mut(code) {
+                if room.is_host(member_id) {
+                    if let Some(sc) = &mut room.scattergories {
+                        sc.advance(now_ms());
+                        room.award_cup_points_if_needed();
+                        room.broadcast_state();
+                    }
+                }
+            }
+        }
+
+        ClientMessage::ApplesSubmitCard { card_id } => {
+            let Some(code) = current_room_code.as_ref() else {
+                return;
+            };
+            let mut mgr = state.rooms.lock().await;
+            if let Some(room) = mgr.rooms.get_mut(code) {
+                if let Some(ap) = &mut room.apples {
+                    match ap.submit_card(member_id, card_id, now_ms()) {
+                        Ok(()) => room.broadcast_state(),
+                        Err(e) => {
+                            let _ = tx.send(ServerMessage::Error { message: e });
+                        }
+                    }
+                }
+            }
+        }
+
+        ClientMessage::ApplesPickWinner { submission_id } => {
+            let Some(code) = current_room_code.as_ref() else {
+                return;
+            };
+            let mut mgr = state.rooms.lock().await;
+            if let Some(room) = mgr.rooms.get_mut(code) {
+                if let Some(ap) = &mut room.apples {
+                    match ap.pick_winner(member_id, &submission_id, now_ms()) {
+                        Ok(()) => {
+                            room.award_cup_points_if_needed();
+                            room.broadcast_state();
+                        }
+                        Err(e) => {
+                            let _ = tx.send(ServerMessage::Error { message: e });
+                        }
+                    }
+                }
+            }
+        }
+
+        ClientMessage::ApplesAudienceVote { submission_id } => {
+            let Some(code) = current_room_code.as_ref() else {
+                return;
+            };
+            let mut mgr = state.rooms.lock().await;
+            if let Some(room) = mgr.rooms.get_mut(code) {
+                if let Some(ap) = &mut room.apples {
+                    match ap.audience_vote(member_id, &submission_id) {
+                        Ok(()) => room.broadcast_state(),
+                        Err(e) => {
+                            let _ = tx.send(ServerMessage::Error { message: e });
+                        }
+                    }
+                }
+            }
+        }
+
+        ClientMessage::ApplesAdvance => {
+            let Some(code) = current_room_code.as_ref() else {
+                return;
+            };
+            let mut mgr = state.rooms.lock().await;
+            if let Some(room) = mgr.rooms.get_mut(code) {
+                let can_advance = room.is_host(member_id)
+                    || room
+                        .apples
+                        .as_ref()
+                        .map(|a| a.judge_id() == member_id)
+                        .unwrap_or(false);
+                if can_advance {
+                    if let Some(ap) = &mut room.apples {
+                        ap.advance(now_ms());
                         room.award_cup_points_if_needed();
                         room.broadcast_state();
                     }

@@ -3,11 +3,20 @@ import Phaser from 'phaser';
 import type { RacingStateSnapshot, ThemeId } from '../../types/protocol';
 import { RacingScene, type RacingTelemetryPayload } from './RacingScene';
 
+export interface VirtualRaceControls {
+  left: boolean;
+  right: boolean;
+  gas: boolean;
+  brake: boolean;
+}
+
 interface RacingCanvasProps {
   racing: RacingStateSnapshot;
   myId: string | null;
   spectateTargetId: string | null;
   theme: ThemeId;
+  companyName: string;
+  virtualControls: VirtualRaceControls;
   onTelemetry: (payload: RacingTelemetryPayload) => void;
 }
 
@@ -16,6 +25,8 @@ export function RacingCanvas({
   myId,
   spectateTargetId,
   theme,
+  companyName,
+  virtualControls,
   onTelemetry,
 }: RacingCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -31,7 +42,7 @@ export function RacingCanvas({
 
     const scene = new RacingScene();
     sceneRef.current = scene;
-    scene.setBridge(myId, spectateTargetId, theme, {
+    scene.setBridge(myId, spectateTargetId, theme, companyName, {
       onTelemetry: (p) => telemetryRef.current(p),
     });
 
@@ -60,11 +71,15 @@ export function RacingCanvas({
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
-    scene.setBridge(myId, spectateTargetId, theme, {
+    scene.setBridge(myId, spectateTargetId, theme, companyName, {
       onTelemetry: (p) => telemetryRef.current(p),
     });
     scene.syncState(racing);
-  }, [racing, myId, spectateTargetId, theme]);
+  }, [racing, myId, spectateTargetId, theme, companyName]);
+
+  useEffect(() => {
+    sceneRef.current?.setVirtualControls(virtualControls);
+  }, [virtualControls]);
 
   return (
     <div className="arcade-viewport-frame">

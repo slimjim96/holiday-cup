@@ -1,6 +1,9 @@
-import { GAME_CABINETS, THEMES } from '../themes/themes';
+import { GAME_CABINETS } from '../themes/themes';
 import type { GameKind, MemberRole, RoomSnapshot, ThemeId } from '../types/protocol';
+import { AvatarPreview } from './AvatarPreview';
+import { CabinetArtwork } from './CabinetArtwork';
 import { CupLeaderboard } from './CupLeaderboard';
+import { ThemePicker } from './ThemePicker';
 
 interface LobbyViewProps {
   room: RoomSnapshot;
@@ -17,14 +20,15 @@ interface LobbyViewProps {
   }) => void;
   onToggleRole: (role: MemberRole) => void;
   onStartGame: () => void;
+  onShowPodium: () => void;
 }
 
 const COLOR_SWATCHES = [
-  '#38f9ff',
-  '#ff3da6',
-  '#ffd93d',
-  '#4dff88',
-  '#ff7b3d',
+  '#36e8ff',
+  '#ff4fd8',
+  '#ffc940',
+  '#4df5a5',
+  '#ff7a29',
   '#b86bff',
   '#ff4d6d',
   '#66b3ff',
@@ -44,6 +48,7 @@ export function LobbyView({
   onUpdateAppearance,
   onToggleRole,
   onStartGame,
+  onShowPodium,
 }: LobbyViewProps) {
   const me = room.members.find((m) => m.id === myId);
   const isHost = Boolean(me?.is_host);
@@ -65,8 +70,9 @@ export function LobbyView({
               </span>
             </h2>
 
-            <div className="cabinet-grid">
-              {GAME_CABINETS.map((cab) => {
+            <div className="cabinet-section-label font-display">ARCADE CABINETS</div>
+            <div className="cabinet-grid" style={{ marginBottom: 16 }}>
+              {GAME_CABINETS.filter((c) => c.category === 'arcade').map((cab) => {
                 const isSelected = room.config.selected_game === cab.id;
                 return (
                   <button
@@ -80,16 +86,16 @@ export function LobbyView({
                     }}
                     disabled={!isHost}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: 22 }}>{cab.icon}</span>
-                      <span className={`cabinet-badge ${cab.status === 'playable' ? 'ready' : 'soon'}`}>
-                        {cab.status === 'playable' ? 'READY' : 'COMING SOON'}
+                    <div className="cabinet-art-frame">
+                      <CabinetArtwork game={cab.id} />
+                      <span className={`cabinet-badge cabinet-art-badge ${isSelected ? 'active' : 'ready'}`}>
+                        {isSelected ? 'SELECTED' : 'READY'}
                       </span>
                     </div>
                     <div className="font-display" style={{ fontWeight: 800, fontSize: 13 }}>
                       {cab.title}
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--accent-primary)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--accent-primary)', fontWeight: 600 }}>
                       Max {cab.maxPlayers} Players + Spectate
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
@@ -100,26 +106,66 @@ export function LobbyView({
               })}
             </div>
 
-            {/* Game-specific options + Global Theme */}
+            <div className="cabinet-section-label font-display">
+              PARTY LOUNGE <span style={{ color: 'var(--accent-gold)', marginLeft: 6 }}>• JACKBOX-STYLE</span>
+            </div>
+            <div className="cabinet-grid">
+              {GAME_CABINETS.filter((c) => c.category === 'party').map((cab) => {
+                const isSelected = room.config.selected_game === cab.id;
+                return (
+                  <button
+                    key={cab.id}
+                    type="button"
+                    className={`cabinet-card ${isSelected ? 'selected' : ''}`}
+                    onClick={() => {
+                      if (isHost) onUpdateConfig({ selected_game: cab.id });
+                    }}
+                    disabled={!isHost}
+                  >
+                    <div className="cabinet-art-frame">
+                      <CabinetArtwork game={cab.id} />
+                      <span className={`cabinet-badge cabinet-art-badge ${isSelected ? 'active' : 'ready'}`}>
+                        {isSelected ? 'SELECTED' : 'PARTY'}
+                      </span>
+                    </div>
+                    <div className="font-display" style={{ fontWeight: 800, fontSize: 13 }}>
+                      {cab.title}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--accent-gold)', fontWeight: 600 }}>
+                      {cab.subtitle}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                      {cab.description}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Game-specific options + Seasonal Theme Switcher */}
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                gap: 16,
+                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                gap: 18,
                 marginTop: 18,
                 paddingTop: 16,
-                borderTop: '1px solid rgba(255,255,255,0.1)',
+                borderTop: '1px solid rgba(255,255,255,0.09)',
               }}
             >
               <div>
-                <div className="form-label" style={{ marginBottom: 6 }}>
+                <div className="form-label" style={{ marginBottom: 8 }}>
                   {room.config.selected_game === 'golf'
                     ? 'Golf Match Length (Round-Robin)'
                     : room.config.selected_game === 'bowling'
                       ? 'Bowling Format (Round-Robin)'
                       : room.config.selected_game === 'racing'
                         ? 'Racing Format (Live Simultaneous)'
-                        : "Miami Hold'em Format (Sit-and-Go)"}
+                        : room.config.selected_game === 'texas_holdem'
+                          ? "Miami Hold'em Format (Sit-and-Go)"
+                          : room.config.selected_game === 'scattergories'
+                            ? "Scatterblitz '84 Format (Party Lounge)"
+                            : 'Apples to Arcade Format (Party Lounge)'}
                 </div>
                 {room.config.selected_game === 'golf' ? (
                   <div className="segmented">
@@ -136,43 +182,38 @@ export function LobbyView({
                     ))}
                   </div>
                 ) : room.config.selected_game === 'bowling' ? (
-                  <div className="segmented">
-                    <button type="button" className="segmented-btn active" disabled>
-                      CLASSIC 10 FRAMES • TIMING SWEEP + SPIN
-                    </button>
+                  <div className="format-pill font-display">
+                    CLASSIC 10 FRAMES • POSITION, POWER &amp; SPIN
                   </div>
                 ) : room.config.selected_game === 'racing' ? (
-                  <div className="segmented">
-                    <button type="button" className="segmented-btn active" disabled>
-                      2-LAP SPRINT • MAX 8 RACERS + SPECTATE CAM
-                    </button>
+                  <div className="format-pill font-display">
+                    2-LAP SPRINT • MAX 8 RACERS + CHASE CAM
+                  </div>
+                ) : room.config.selected_game === 'texas_holdem' ? (
+                  <div className="format-pill font-display">
+                    10 HANDS • $1,000 STACK • AUTO BOTS IN SOLO
+                  </div>
+                ) : room.config.selected_game === 'scattergories' ? (
+                  <div className="format-pill font-display">
+                    3 ROUNDS • 6 SEASONAL CATEGORIES • LIVE OBJECTIONS
                   </div>
                 ) : (
-                  <div className="segmented">
-                    <button type="button" className="segmented-btn active" disabled>
-                      10 HANDS • $1,000 STACK • AUTO BOTS IN SOLO
-                    </button>
+                  <div className="format-pill font-display">
+                    6 ROUNDS • PRIVATE 6-CARD HAND • AUDIENCE VOTING
                   </div>
                 )}
               </div>
 
               <div>
-                <div className="form-label" style={{ marginBottom: 6 }}>
-                  Live Room Theme
+                <div className="form-label" style={{ marginBottom: 8 }}>
+                  Live Room Theme (All Players Sync)
                 </div>
-                <div className="segmented">
-                  {(Object.keys(THEMES) as ThemeId[]).map((tid) => (
-                    <button
-                      key={tid}
-                      type="button"
-                      className={`segmented-btn ${room.config.theme === tid ? 'active' : ''}`}
-                      disabled={!isHost}
-                      onClick={() => onUpdateConfig({ theme: tid })}
-                    >
-                      {THEMES[tid].badge}
-                    </button>
-                  ))}
-                </div>
+                <ThemePicker
+                  value={room.config.theme}
+                  disabled={!isHost}
+                  compact
+                  onChange={(theme) => onUpdateConfig({ theme })}
+                />
               </div>
             </div>
 
@@ -195,20 +236,35 @@ export function LobbyView({
                         ? `Ready to launch ${selectedCabinet.title} (10 frames) with ${players.length} player${players.length === 1 ? '' : 's'}.`
                         : room.config.selected_game === 'racing'
                           ? `Ready to launch ${selectedCabinet.title} (2 laps) with ${Math.min(8, players.length)} racer${players.length === 1 ? '' : 's'}${players.length > 8 ? ` (+${players.length - 8} spectating)` : ''}.`
-                          : `Ready to deal ${selectedCabinet.title} (10 hands) with ${players.length} player${players.length === 1 ? ' + 3 retro bots' : 's'}.`
+                          : room.config.selected_game === 'texas_holdem'
+                            ? `Ready to deal ${selectedCabinet.title} (10 hands) with ${players.length} player${players.length === 1 ? ' + 3 retro bots' : 's'}.`
+                            : room.config.selected_game === 'scattergories'
+                              ? `Ready to spin ${selectedCabinet.title} (3 rounds) with ${players.length} player${players.length === 1 ? ' + Blitz Bot' : 's'}.`
+                              : `Ready to deal ${selectedCabinet.title} (6 rounds) with ${players.length} player${players.length < 4 ? ` + ${4 - players.length} party bot${4 - players.length === 1 ? '' : 's'}` : 's'}.`
                     : 'Select any arcade cabinet above to start!'
                   : 'Waiting for the room host to start the next round...'}
               </div>
 
               {isHost && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!canStart}
-                  onClick={onStartGame}
-                >
-                  ▶ START {selectedCabinet?.title ?? 'GAME'}
-                </button>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  {room.members.some((m) => m.cup_points > 0) && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={onShowPodium}
+                    >
+                      🏆 CROWN CUP CHAMPION
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={!canStart}
+                    onClick={onStartGame}
+                  >
+                    ▶ START {selectedCabinet?.title ?? 'GAME'}
+                  </button>
+                </div>
               )}
             </div>
           </section>
@@ -216,39 +272,76 @@ export function LobbyView({
           <CupLeaderboard members={room.members} myId={myId} />
         </div>
 
-        {/* Right: Simple Player Customizer + Active Players + Spectators */}
+        {/* Right: Player Customizer + Active Players + Spectators */}
         <aside style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {me && (
             <section className="arcade-panel">
               <h3 className="panel-title font-display">
-                <span>YOUR GOLFER / PLAYER STYLE</span>
-                <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>LIVE SYNC</span>
+                <span>PLAYER / AVATAR STYLE</span>
+                <span style={{ fontSize: 10, color: 'var(--accent-green)' }}>LIVE SYNC</span>
               </h3>
 
-              <div className="form-group" style={{ marginBottom: 10 }}>
-                <div className="form-label">Jersey / Neon Color</div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {COLOR_SWATCHES.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => onUpdateAppearance({ color: c })}
-                      title={c}
-                      style={{
-                        width: 24,
-                        height: 24,
-                        borderRadius: 6,
-                        background: c,
-                        border: me.color === c ? '2px solid #fff' : '1px solid rgba(255,255,255,0.2)',
-                        boxShadow: me.color === c ? `0 0 10px ${c}` : 'none',
-                        cursor: 'pointer',
-                      }}
-                    />
-                  ))}
+              <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginBottom: 12 }}>
+                <AvatarPreview
+                  color={me.color}
+                  hatStyle={me.hat_style}
+                  skinTone={me.skin_tone}
+                  initials={me.initials}
+                />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="form-group" style={{ marginBottom: 10 }}>
+                    <div className="form-label">Jersey / Accent Color</div>
+                    <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+                      {COLOR_SWATCHES.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => onUpdateAppearance({ color: c })}
+                          title={c}
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: 6,
+                            background: c,
+                            border:
+                              me.color === c
+                                ? '2px solid #fff'
+                                : '1px solid rgba(255,255,255,0.22)',
+                            boxShadow: me.color === c ? `0 0 12px ${c}` : 'none',
+                            cursor: 'pointer',
+                            transition: 'transform 0.12s ease',
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <div className="form-label">Skin Tone</div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      {SKIN_SWATCHES.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => onUpdateAppearance({ skin_tone: s })}
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: '50%',
+                            background: s,
+                            border:
+                              me.skin_tone === s
+                                ? '2px solid var(--accent-primary)'
+                                : '1px solid rgba(255,255,255,0.25)',
+                            cursor: 'pointer',
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div className="form-group" style={{ marginBottom: 10 }}>
+              <div className="form-group" style={{ marginBottom: 0 }}>
                 <div className="form-label">Hat Style</div>
                 <div className="segmented">
                   {HAT_OPTIONS.map((h) => (
@@ -260,27 +353,6 @@ export function LobbyView({
                     >
                       {h.label}
                     </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <div className="form-label">Skin Tone</div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  {SKIN_SWATCHES.map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => onUpdateAppearance({ skin_tone: s })}
-                      style={{
-                        width: 24,
-                        height: 24,
-                        borderRadius: '50%',
-                        background: s,
-                        border: me.skin_tone === s ? '2px solid var(--accent-primary)' : '1px solid rgba(255,255,255,0.25)',
-                        cursor: 'pointer',
-                      }}
-                    />
                   ))}
                 </div>
               </div>
@@ -300,7 +372,7 @@ export function LobbyView({
                     onToggleRole(me.role === 'player' ? 'spectator' : 'player')
                   }
                 >
-                  {me.role === 'player' ? 'SWITCH TO SPECTATE' : 'JOIN ROSTER'}
+                  {me.role === 'player' ? 'SPECTATE' : 'JOIN ROSTER'}
                 </button>
               )}
             </h3>
@@ -343,8 +415,7 @@ export function LobbyView({
             <div className="member-list">
               {spectators.length === 0 ? (
                 <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
-                  Coworkers can join as spectators anytime to watch every shot live without
-                  affecting room performance.
+                  Coworkers can join as spectators anytime to watch every round live.
                 </p>
               ) : (
                 spectators.map((s) => (

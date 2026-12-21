@@ -8,10 +8,18 @@ interface GolfCanvasProps {
   members: MemberView[];
   myId: string | null;
   theme: ThemeId;
+  companyName: string;
   onSubmitShot: (power: number, aim: number) => void;
 }
 
-export function GolfCanvas({ golf, members, myId, theme, onSubmitShot }: GolfCanvasProps) {
+export function GolfCanvas({
+  golf,
+  members,
+  myId,
+  theme,
+  companyName,
+  onSubmitShot,
+}: GolfCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<GolfScene | null>(null);
   const gameRef = useRef<Phaser.Game | null>(null);
@@ -25,7 +33,7 @@ export function GolfCanvas({ golf, members, myId, theme, onSubmitShot }: GolfCan
 
     const scene = new GolfScene();
     sceneRef.current = scene;
-    scene.setBridge(myId, theme, members, {
+    scene.setBridge(myId, theme, companyName, members, {
       onSubmitShot: (power, aim) => submitRef.current(power, aim),
     });
 
@@ -54,11 +62,11 @@ export function GolfCanvas({ golf, members, myId, theme, onSubmitShot }: GolfCan
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
-    scene.setBridge(myId, theme, members, {
+    scene.setBridge(myId, theme, companyName, members, {
       onSubmitShot: (power, aim) => submitRef.current(power, aim),
     });
     scene.syncState(golf, myId);
-  }, [golf, members, myId, theme]);
+  }, [golf, members, myId, theme, companyName]);
 
   return (
     <div className="arcade-viewport-frame">

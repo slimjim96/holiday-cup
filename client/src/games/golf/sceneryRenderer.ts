@@ -1,25 +1,31 @@
 import Phaser from 'phaser';
+import { getTheme, type GolfSceneryKind } from '../../themes/themes';
 import type { GolfHole, ThemeId } from '../../types/protocol';
 
-export type SceneryKind = 'alpine_peaks' | 'synthwave_canyon' | 'miami_coast' | 'neon_skyline';
+export type SceneryKind = GolfSceneryKind;
 
 export interface SceneryMeta {
   kind: SceneryKind;
   label: string;
+  fogColor: number;
 }
 
 const SCENERY_LIST: SceneryMeta[] = [
-  { kind: 'alpine_peaks', label: 'ALPINE PEAKS' },
-  { kind: 'synthwave_canyon', label: 'SUNSET CANYON' },
-  { kind: 'miami_coast', label: 'PALM COAST' },
-  { kind: 'neon_skyline', label: 'NEON SKYLINE' },
+  { kind: 'alpine_peaks', label: 'ALPINE PEAKS', fogColor: 0x1d4d6d },
+  { kind: 'synthwave_canyon', label: 'SUNSET CANYON', fogColor: 0x5c2658 },
+  { kind: 'miami_coast', label: 'PALM COAST', fogColor: 0x1d526e },
+  { kind: 'neon_skyline', label: 'NEON SKYLINE', fogColor: 0x26295c },
 ];
 
 export function pickSceneryForHole(hole: GolfHole, theme: ThemeId): SceneryMeta {
-  // Deterministic selection per hole so every player & spectator sees the exact same vista,
-  // while biasing hole 1 to match the room's theme nicely.
-  const themeOffset = theme === 'holiday84' ? 0 : theme === 'synthwave' ? 1 : 2;
-  const idx = (Math.abs(hole.hole_number - 1 + themeOffset + (hole.seed % 4))) % SCENERY_LIST.length;
+  // Deterministic per hole so every player & spectator sees the exact same vista,
+  // starting Hole 1 on the active seasonal theme's signature scenery.
+  const preferred = getTheme(theme).phaser.preferredGolfScenery;
+  const baseOffset = Math.max(
+    0,
+    SCENERY_LIST.findIndex((s) => s.kind === preferred),
+  );
+  const idx = (baseOffset + Math.max(0, hole.hole_number - 1)) % SCENERY_LIST.length;
   return SCENERY_LIST[idx];
 }
 
@@ -248,11 +254,13 @@ export class SceneryRenderer {
     // Closer dark pine ridge foothills
     this.drawMountainSilhouette(g, w, hy, camYaw * 320, 18, 38, 0x0d2438);
 
-    // Frosty horizon glow + emerald turf
-    g.lineStyle(2, 0x7ef9ff, 0.6);
+    // Frosty horizon atmospheric bloom + emerald turf
+    g.fillStyle(0x5be4ff, 0.14);
+    g.fillRect(0, hy - 14, w, 16);
+    g.lineStyle(1.8, 0x7ef9ff, 0.52);
     g.lineBetween(0, hy, w, hy);
     g.fillStyle(0x0a2e25, 1);
-    g.fillGradientStyle(0x0c392e, 0x0c392e, 0x07231d, 0x07231d, 1);
+    g.fillGradientStyle(0x164a52, 0x164a52, 0x07231d, 0x07231d, 1);
     g.fillRect(0, hy, w, h - hy + 2);
   }
 
@@ -329,10 +337,12 @@ export class SceneryRenderer {
     this.drawMountainSilhouette(g, w, hy, camYaw * 210, 14, 78, 0x201342);
     this.drawMountainSilhouette(g, w, hy, camYaw * 330, 18, 42, 0x120d2e);
 
-    g.lineStyle(2, 0xff4fd8, 0.7);
+    g.fillStyle(0xff6b8b, 0.14);
+    g.fillRect(0, hy - 14, w, 16);
+    g.lineStyle(1.8, 0xff4fd8, 0.58);
     g.lineBetween(0, hy, w, hy);
     g.fillStyle(0x0b2d22, 1);
-    g.fillGradientStyle(0x0d3629, 0x0d3629, 0x07211a, 0x07211a, 1);
+    g.fillGradientStyle(0x2d2444, 0x2d2444, 0x07211a, 0x07211a, 1);
     g.fillRect(0, hy, w, h - hy + 2);
   }
 
