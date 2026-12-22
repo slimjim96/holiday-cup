@@ -10,7 +10,6 @@ import type {
 } from '../../types/protocol';
 import {
   drawArcadeBezel,
-  blendColor,
   drawCenterZeroMeter,
   drawSegmentedMeter,
   hexToNum,
@@ -52,12 +51,6 @@ const PIN_LAYOUT: ReadonlyArray<{ id: number; x: number; y: number }> = [
 ];
 
 const LANE_HALF_W = 1.75;
-const BUMPER_H = 0.42;
-const BUMPER_W = 0.5;
-const BUMPER_LENGTH = 58.6;
-const BUMPER_STRIPES = 24;
-/** Just inside where the server's rail stops the ball (lane half width less the ball radius). */
-const BUMPER_CONTACT_X = 1.3;
 const NEAR_PLANE = 1.0;
 const RELEASE_DELAY = 0.22;
 /** The aim line gives out short of the pins, so the end of the hook is left to judgement. */
@@ -140,9 +133,6 @@ export class BowlingScene extends ArcadeScene {
   private releasePlayed = false;
   private impactPlayed = false;
   private gutterPlayed = false;
-  private bumperFlash = 0;
-  private ballDrift = 0;
-  private lastBallX = 0;
   private resultFanfarePlayed = false;
   private ballPos = { x: 0.35, y: -2.2, spinAngle: 0, inGutter: false, visible: true };
   private ballTrail: Array<{ x: number; y: number }> = [];
@@ -452,28 +442,6 @@ export class BowlingScene extends ArcadeScene {
     }
   }
 
-  /** Striped rails filling both gutters. Drawn in short lengths so they survive the ball camera. */
-  private drawBumpers(g: Phaser.GameObjects.Graphics, color: number): void {
-    const flash = Math.min(1, this.bumperFlash);
-    for (const side of [-1, 1]) {
-      const inner = side * LANE_HALF_W;
-      const outer = side * (LANE_HALF_W + BUMPER_W);
-      for (let i = 0; i < BUMPER_STRIPES; i++) {
-        const y0 = 0.4 + (i * BUMPER_LENGTH) / BUMPER_STRIPES;
-        const y1 = 0.4 + ((i + 1) * BUMPER_LENGTH) / BUMPER_STRIPES;
-        const stripe = blendColor(i % 2 === 0 ? color : 0xf4f0f2, 0xffffff, flash * 0.6);
-        const face = (x0: number, z0: number, x1: number, z1: number) => [
-          { x: x0, y: y0, z: z0 },
-          { x: x0, y: y1, z: z0 },
-          { x: x1, y: y1, z: z1 },
-          { x: x1, y: y0, z: z1 },
-        ];
-        this.fillQuad(g, face(inner, 0, inner, BUMPER_H), blendColor(stripe, 0x000000, 0.45), 1);
-        this.fillQuad(g, face(inner, BUMPER_H, outer, BUMPER_H), blendColor(stripe, 0x000000, 0.12), 1);
-      }
-    }
-  }
-
   private evalPosition(): number {
     // Sweeps continuously left-to-right across the lane boards for arcade timing challenge
     return Math.sin(this.posPhase) * 0.94;
@@ -496,9 +464,6 @@ export class BowlingScene extends ArcadeScene {
     this.releasePlayed = false;
     this.impactPlayed = false;
     this.gutterPlayed = false;
-    this.bumperFlash = 0;
-    this.ballDrift = 0;
-    this.lastBallX = roll.lane_x * LANE_X_FEET;
     this.resultFanfarePlayed = false;
     this.ballTrail = [];
     this.impactSparks = [];
@@ -515,7 +480,6 @@ export class BowlingScene extends ArcadeScene {
   public update(_time: number, deltaMs: number): void {
     const dt = Math.min(deltaMs / 1000, 0.05);
     this.animTime += dt;
-    this.bumperFlash = Math.max(0, this.bumperFlash - dt * 3);
     const state = this.latestState;
     if (!state) return;
 
@@ -763,28 +727,6 @@ export class BowlingScene extends ArcadeScene {
         }
       }
 
-      // A bumper bounce is the only time the ball turns back from the edge of the lane
-      const drift = sample.x - this.lastBallX;
-      const turnedBack = drift * this.ballDrift < 0 && Math.abs(sample.x) > BUMPER_CONTACT_X;
-      if (this.latestState?.bumpers && turnedBack && this.bumperFlash < 0.5 && !this.impactPlayed) {
-        this.bumperFlash = 1;
-        sound.play('bounce');
-        for (let i = 0; i < 6; i++) {
-          this.impactSparks.push({
-            x: sample.x,
-            y: sample.y,
-            z: 0.5,
-            vx: -Math.sign(sample.x) * (1 + (i % 3)),
-            vy: 3 + (i % 2) * 2,
-            vz: 1.5 + (i % 3),
-            age: 0,
-            color: i % 2 === 0 ? 0xffd93d : 0xffffff,
-          });
-        }
-      }
-      if (Math.abs(drift) > 0.0005) this.ballDrift = drift;
-      this.lastBallX = sample.x;
-
       if (sample.in_gutter && !this.gutterPlayed) {
         this.gutterPlayed = true;
         sound.play('gutter');
@@ -813,6 +755,8 @@ export class BowlingScene extends ArcadeScene {
       if (rollT >= roll.duration_sec - 0.15 && !this.resultFanfarePlayed) {
         this.resultFanfarePlayed = true;
         this.calloutAge = 0;
+        // Over the pins once they are down, otherwise on the lane in front of the ones left standing
+        this.calloutText.setY(this.viewH * (roll.pins_remaining.length > 0 ? 0.48 : 0.28));
         if (roll.is_strike) {
           sound.play('strike');
           this.throwConfetti(150);
@@ -1202,7 +1146,6 @@ export class BowlingScene extends ArcadeScene {
       }
     }
 
-    if (this.latestState?.bumpers) this.drawBumpers(lg, secondaryAccent);
 
     // Foul Line (glowing neon accent)
     const fl0 = this.project(-LANE_HALF_W, 0, 0.02);
@@ -1360,7 +1303,7 @@ export class BowlingScene extends ArcadeScene {
       const spin = this.stage === 'spin' ? this.evalSpin() : 0;
       const power = this.stage === 'spin' ? this.lockedPower : 0.76;
       const lineColor = this.stage === 'spin' ? 0xff2e88 : 0x38f9ff;
-      const path = ballPath(this.laneX, power, spin, state.bumpers, AIM_LINE_END_Y);
+      const path = ballPath(this.laneX, power, spin, AIM_LINE_END_Y);
       let prev = this.project(path[0].x, 0.5, 0.05);
       for (let i = 6; i < path.length; i += 6) {
         const cur = this.project(path[i].x, path[i].y, 0.05);
