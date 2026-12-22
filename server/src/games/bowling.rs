@@ -8,9 +8,21 @@ use std::f64::consts::PI;
 pub const LANE_HALF_W: f64 = 1.75; // 42 inches = 3.5 ft total width
 const GUTTER_CENTER_X: f64 = 2.08;
 const PIT_Y: f64 = 66.0;
+const PIT_HALF_W: f64 = 2.15;
 const BALL_RADIUS: f64 = 0.35;
 const PIN_RADIUS: f64 = 0.20;
-const PIN_SWEEP_RADIUS: f64 = 0.275; // Tighter realistic pin scatter so strikes require true pocket hits!
+/// How far a flying pin reaches when the ball arrives at the ideal speed. It decides how often a
+/// good hit carries, so it sets the strike rate more than anything else here.
+const PIN_REACH: f64 = 0.30;
+const IDEAL_POWER: f64 = 0.76; // middle of the green zone on the speed meter
+/// Twice the real 4.3, because a pin tips over instead of soaking up the whole hit. Lower values
+/// make the ball veer off instead of driving through the rack.
+const BALL_TO_PIN_MASS: f64 = 9.0;
+const BALL_BOUNCE: f64 = 0.6;
+const PIN_BOUNCE: f64 = 0.75;
+const TOPPLE_SPEED: f64 = 2.0; // a slower brush leaves the next pin standing
+const DECK_START_Y: f64 = 58.6;
+const DECK_SLICES: usize = 6; // pins cover half a foot per step, so contacts need finer steps
 
 const AIM_TIMEOUT_MS: u64 = 35_000;
 const ROLL_PAUSE_MS: u64 = 2_600;
@@ -569,6 +581,11 @@ pub fn simulate_roll(
     let mut in_gutter = false;
     let mut hook_left = 1.0f64; // a bumper scrubs most of the hook off the ball
     let mut impact_time: Option<f64> = None;
+    let mut deck_mirrored: Option<bool> = None;
+
+    // Too slow and the pins do not carry; too fast and they fly up over their neighbours
+    let off_speed = (power - IDEAL_POWER) / 0.24;
+    let pin_reach = PIN_RADIUS + PIN_REACH * (1.0 - 0.8 * off_speed * off_speed).max(0.45);
 
     let dt = 0.012f64;
     let max_steps = 360usize; // up to 4.32s
@@ -629,82 +646,32 @@ pub fn simulate_roll(
             pin_settle_timer += dt;
         }
 
-        // 2. Ball vs Standing Pins collisions (only if not in gutter)
-        if !in_gutter && by >= 58.6 && by <= 64.5 {
-            for pin in &mut pins {
-                if !pin.standing {
-                    continue;
+        // 2. Ball, pins and pin-to-pin chain reactions
+        if by >= DECK_START_Y {
+            // Same-instant contacts resolve in list order, so mirror it to treat both pockets alike
+            let mirrored = *deck_mirrored.get_or_insert(bx < 0.0);
+            let slice = dt / DECK_SLICES as f64;
+            // The ball has already moved this step; replay that travel in slices
+            let rolling = by < PIT_Y;
+            let (mut sx, mut sy) = (bx - bvx * dt, by - bvy * dt);
+            for i in 0..DECK_SLICES {
+                let now = t - dt + slice * (i + 1) as f64;
+                sx += bvx * slice;
+                sy += bvy * slice;
+                if !in_gutter
+                    && sy <= 64.5
+                    && strike_pins(&mut pins, mirrored, sx, sy, &mut bvx, &mut bvy, now)
+                    && impact_time.is_none()
+                {
+                    impact_time = Some(now);
                 }
-                let dx = pin.x - bx;
-                let dy = pin.y - by;
-                let dist = dx.hypot(dy);
-                let hit_dist = BALL_RADIUS + PIN_RADIUS;
-                if dist < hit_dist {
-                    let nx = if dist > 0.0001 { dx / dist } else { 0.0 };
-                    let ny = if dist > 0.0001 { dy / dist } else { 1.0 };
-
-                    pin.standing = false;
-                    pin.knocked = true;
-                    pin.knock_time = t;
-                    if impact_time.is_none() {
-                        impact_time = Some(t);
-                    }
-
-                    // Realistic pin scatter impulse: requires solid pocket speed & angle for a clean strike
-                    let hit_speed = bvy * (0.58 + power * 0.26);
-                    pin.vx = nx * hit_speed * 0.78 + bvx * 0.42 + spin * 1.4;
-                    pin.vy = ny * hit_speed * 0.84 + bvy * 0.32;
-                    pin.fall_angle = pin.vx.atan2(pin.vy.max(0.5));
-
-                    // Slight ball deflection (heavy ball deflects more on light/slow hits)
-                    let deflect = 1.0 - power * 0.36;
-                    bvx -= nx * 2.8 * deflect;
-                    bvy = (bvy * (0.91 + power * 0.04)).max(10.5);
-                }
+                scatter_pins(&mut pins, mirrored, pin_reach, slice, now);
             }
-        }
-
-        // 3. Flying / tumbling pins motion & pin-to-pin chain reactions!
-        let mut knocked_movers: Vec<(usize, f64, f64, f64, f64)> = Vec::new();
-        for (idx, pin) in pins.iter_mut().enumerate() {
-            if pin.knocked {
-                let speed = pin.vx.hypot(pin.vy);
-                if speed > 0.15 {
-                    pin.x += pin.vx * dt;
-                    pin.y += pin.vy * dt;
-                    // Clamp pins inside the pin pit boundaries
-                    pin.x = pin.x.clamp(-2.15, 2.15);
-                    pin.y = pin.y.clamp(58.5, 65.8);
-                    let drag = (1.0 - 4.4 * dt).max(0.0);
-                    pin.vx *= drag;
-                    pin.vy *= drag;
-                    if speed > 2.35 {
-                        knocked_movers.push((idx, pin.x, pin.y, pin.vx, pin.vy));
-                    }
-                }
+            if rolling && !in_gutter {
+                bx = sx;
+                by = sy;
             }
-        }
-
-        for (src_idx, mx, my, mvx, mvy) in knocked_movers {
-            let m_speed = mvx.hypot(mvy);
-            for (dst_idx, dst) in pins.iter_mut().enumerate() {
-                if dst_idx == src_idx || !dst.standing {
-                    continue;
-                }
-                let dx = dst.x - mx;
-                let dy = dst.y - my;
-                let dist = dx.hypot(dy);
-                if dist < PIN_RADIUS + PIN_SWEEP_RADIUS {
-                    let nx = if dist > 0.0001 { dx / dist } else { 0.0 };
-                    let ny = if dist > 0.0001 { dy / dist } else { 1.0 };
-                    dst.standing = false;
-                    dst.knocked = true;
-                    dst.knock_time = t;
-                    dst.vx = nx * m_speed * 0.72 + mvx * 0.35;
-                    dst.vy = ny * m_speed * 0.78 + mvy * 0.38;
-                    dst.fall_angle = dst.vx.atan2(dst.vy.max(0.4));
-                }
-            }
+            bx = bx.clamp(-PIT_HALF_W, PIT_HALF_W);
         }
 
         // Record trajectory every 2 steps (0.024s)
@@ -783,6 +750,94 @@ pub fn simulate_roll(
     }
 }
 
+fn rack_order(mirrored: bool) -> [usize; 10] {
+    if mirrored {
+        [0, 2, 1, 5, 4, 3, 9, 8, 7, 6]
+    } else {
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    }
+}
+
+impl SimPin {
+    fn knock(&mut self, vx: f64, vy: f64, now: f64) {
+        self.standing = false;
+        self.knocked = true;
+        self.knock_time = now;
+        self.vx = vx;
+        self.vy = vy;
+        self.fall_angle = vx.atan2(vy.max(0.5));
+    }
+}
+
+/// Ball against standing pins. Pins leave along the line of contact and the ball gives up momentum.
+fn strike_pins(
+    pins: &mut [SimPin],
+    mirrored: bool,
+    ball_x: f64,
+    ball_y: f64,
+    ball_vx: &mut f64,
+    ball_vy: &mut f64,
+    now: f64,
+) -> bool {
+    let mut hit = false;
+    for i in rack_order(mirrored) {
+        let pin = &mut pins[i];
+        let (dx, dy) = (pin.x - ball_x, pin.y - ball_y);
+        let dist = dx.hypot(dy);
+        if !pin.standing || dist >= BALL_RADIUS + PIN_RADIUS || dist < 1e-6 {
+            continue;
+        }
+        let (nx, ny) = (dx / dist, dy / dist);
+        let closing = *ball_vx * nx + *ball_vy * ny;
+        if closing <= 0.0 {
+            continue;
+        }
+        let ball_loss = (1.0 + BALL_BOUNCE) * closing / (1.0 + BALL_TO_PIN_MASS);
+        let pin_speed = ball_loss * BALL_TO_PIN_MASS;
+        pin.knock(nx * pin_speed, ny * pin_speed, now);
+        *ball_vx -= nx * ball_loss;
+        *ball_vy = (*ball_vy - ny * ball_loss).max(9.0);
+        hit = true;
+    }
+    hit
+}
+
+/// Moves fallen pins and lets them take out their neighbours, losing speed with each one they hit.
+fn scatter_pins(pins: &mut [SimPin], mirrored: bool, reach: f64, dt: f64, now: f64) {
+    let order = rack_order(mirrored);
+    for i in order {
+        if !pins[i].knocked || pins[i].vx.hypot(pins[i].vy) <= 0.15 {
+            continue;
+        }
+        let drag = 1.0 - 4.4 * dt;
+        let mover = &mut pins[i];
+        // Clamp pins inside the pin pit boundaries
+        mover.x = (mover.x + mover.vx * dt).clamp(-PIT_HALF_W, PIT_HALF_W);
+        mover.y = (mover.y + mover.vy * dt).clamp(58.5, 65.8);
+        mover.vx *= drag;
+        mover.vy *= drag;
+        for j in order {
+            if j == i || !pins[j].standing {
+                continue;
+            }
+            let (dx, dy) = (pins[j].x - pins[i].x, pins[j].y - pins[i].y);
+            let dist = dx.hypot(dy);
+            if dist >= reach || dist < 1e-6 {
+                continue;
+            }
+            let (nx, ny) = (dx / dist, dy / dist);
+            let closing = pins[i].vx * nx + pins[i].vy * ny;
+            if closing < TOPPLE_SPEED {
+                continue;
+            }
+            let passed_on = (1.0 + PIN_BOUNCE) * 0.5 * closing;
+            pins[i].vx -= nx * passed_on;
+            pins[i].vy -= ny * passed_on;
+            pins[j].knock(nx * passed_on, ny * passed_on, now);
+        }
+    }
+}
+
 fn has_split_gap(remaining: &[u8]) -> bool {
     let left_side = remaining.iter().any(|p| matches!(p, 2 | 4 | 7 | 8));
     let right_side = remaining.iter().any(|p| matches!(p, 3 | 6 | 9 | 10));
@@ -792,6 +847,9 @@ fn has_split_gap(remaining: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lane position and hook of a clean pocket hit at the ideal speed.
+    const POCKET: (f64, f64) = (0.84, -0.4);
 
     fn test_player() -> BowlingPlayerMeta {
         BowlingPlayerMeta {
@@ -841,6 +899,61 @@ mod tests {
         assert_eq!(sheet.total_score, 150);
         assert_eq!(sheet.spares, 10);
         assert_eq!(sheet.frames[9].display_rolls, vec!["5", "/", "5"]);
+    }
+
+    fn pins_down(lane_x: f64, power: f64, spin: f64) -> u8 {
+        let all_pins: Vec<u8> = (1..=10).collect();
+        simulate_roll(&test_player(), 1, 1, &all_pins, lane_x, power, spin, false, true).pins_knocked
+    }
+
+    /// Share of strikes when each needle stops up to `slack` seconds early or late.
+    fn strike_share(lane_x: f64, power: f64, spin: f64, slack: f64) -> f64 {
+        let steps = 9;
+        let mut strikes = 0;
+        for i in 0..steps * steps * steps {
+            let miss = |n: i32| (n as f64 / (steps - 1) as f64 * 2.0 - 1.0) * slack;
+            let x = lane_x + miss(i % steps) * 2.96;
+            let p = power + miss(i / steps % steps) * 1.64;
+            let s = spin + miss(i / steps / steps) * 4.15;
+            strikes += (pins_down(x.clamp(-1.0, 1.0), p.clamp(0.08, 1.0), s.clamp(-1.0, 1.0)) == 10) as i32;
+        }
+        strikes as f64 / (steps * steps * steps) as f64
+    }
+
+    #[test]
+    fn strikes_have_to_be_earned() {
+        // Dead centre hits the head pin square on and leaves something standing
+        assert!((7..=9).contains(&pins_down(0.0, IDEAL_POWER, 0.0)));
+        assert!(pins_down(0.0, 0.55, 0.0) < 10, "an idle bowler's throw must not strike");
+        // Stopping every needle somewhere near the middle is no longer a strike machine
+        assert!(strike_share(0.0, IDEAL_POWER, 0.0, 0.05) < 0.30);
+        // A pocket hit at the right speed is, and at the wrong speed it stops carrying
+        assert_eq!(pins_down(POCKET.0, IDEAL_POWER, POCKET.1), 10);
+        let tight = strike_share(POCKET.0, IDEAL_POWER, POCKET.1, 0.008);
+        assert!(tight > 0.45, "precise pocket shots should usually strike, got {tight}");
+        assert!(strike_share(POCKET.0, 1.0, POCKET.1, 0.03) < 0.12);
+    }
+
+    #[test]
+    fn ball_drives_through_the_rack() {
+        let all_pins: Vec<u8> = (1..=10).collect();
+        let roll = simulate_roll(&test_player(), 1, 1, &all_pins, POCKET.0, IDEAL_POWER, POCKET.1, false, true);
+        let entry = roll.trajectory.iter().rfind(|t| t.y < 59.0).unwrap();
+        let exit = roll.trajectory.last().unwrap();
+        assert!((exit.x - entry.x).abs() < 1.0, "veered from {} to {}", entry.x, exit.x);
+        for i in 0..200 {
+            let (x, spin) = (i as f64 / 100.0 - 1.0, (i % 21) as f64 / 10.0 - 1.0);
+            let roll = simulate_roll(&test_player(), 1, 1, &all_pins, x, 0.5, spin, false, true);
+            assert!(roll.trajectory.iter().all(|t| t.x.abs() <= PIT_HALF_W));
+        }
+    }
+
+    #[test]
+    fn both_pockets_play_the_same() {
+        for i in 0..200 {
+            let (x, p, s) = (i as f64 / 200.0, 0.3 + (i % 8) as f64 * 0.1, (i % 21) as f64 / 10.0 - 1.0);
+            assert_eq!(pins_down(x, p, s), pins_down(-x, p, -s), "x {x} p {p} s {s}");
+        }
     }
 
     #[test]

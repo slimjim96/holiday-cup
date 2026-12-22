@@ -54,6 +54,8 @@ function ensureFxTextures(scene: Phaser.Scene): void {
  */
 export class GlowPool {
   public enabled = true;
+  /** Scales every glow placed from here on, for things fading in or out. */
+  public strength = 1;
   private readonly layer: Phaser.GameObjects.Layer;
   private readonly sprites: Phaser.GameObjects.Image[] = [];
   private used = 0;
@@ -68,13 +70,14 @@ export class GlowPool {
 
   public begin(): void {
     this.used = 0;
+    this.strength = 1;
   }
 
   /** `squash` flattens the glow vertically (light pools on the ground) or stretches it above 1. */
   public add(x: number, y: number, radius: number, color: number, alpha: number, squash = 1): void {
     if (!this.enabled || alpha <= 0.004 || radius < 1) return;
     const scale = radius / GLOW_RADIUS;
-    this.next(GLOW).setPosition(x, y).setRotation(0).setScale(scale, scale * squash).setTint(color).setAlpha(alpha);
+    this.next(GLOW).setPosition(x, y).setRotation(0).setScale(scale, scale * squash).setTint(color).setAlpha(alpha * this.strength);
   }
 
   /** A soft-edged line of light, for neon tubes and reflections. */
@@ -86,7 +89,7 @@ export class GlowPool {
       .setRotation(Math.atan2(y1 - y0, x1 - x0))
       .setScale(length / 8, width / 64)
       .setTint(color)
-      .setAlpha(alpha);
+      .setAlpha(alpha * this.strength);
   }
 
   public end(): void {
