@@ -17,6 +17,7 @@ import {
 } from '../shared/arcadeHud';
 import { ArcadeScene } from '../shared/ArcadeScene';
 import { ConfettiCannon, GlowPool } from '../shared/arcadeFx';
+import { ballPath, LANE_X_FEET } from './laneMotion';
 
 type BowlStage = 'idle' | 'position' | 'power' | 'spin' | 'submitted';
 
@@ -59,6 +60,12 @@ const BUMPER_STRIPES = 24;
 const BUMPER_CONTACT_X = 1.3;
 const NEAR_PLANE = 1.0;
 const RELEASE_DELAY = 0.22;
+/** The aim line gives out short of the pins, so the end of the hook is left to judgement. */
+const AIM_LINE_FADE_Y = 32;
+const AIM_LINE_END_Y = 50;
+
+/** Needles start anywhere in their sweep, so a throw is aimed rather than tapped out from memory. */
+const randomPhase = () => Math.random() * Math.PI * 2;
 
 export class BowlingScene extends ArcadeScene {
   private callbacks: BowlingSceneCallbacks | null = null;
@@ -381,8 +388,8 @@ export class BowlingScene extends ArcadeScene {
         this.currentRollKey = rollKey;
         if (myTurn) {
           this.stage = 'position';
-          this.posPhase = 0;
-          this.laneX = 0.0;
+          this.posPhase = randomPhase();
+          this.laneX = this.evalPosition();
           this.powerPhase = 0;
           this.spinPhase = 0;
           this.lockedPower = 0.78;
@@ -433,7 +440,7 @@ export class BowlingScene extends ArcadeScene {
     } else if (this.stage === 'power') {
       this.lockedPower = this.evalPower();
       this.stage = 'spin';
-      this.spinPhase = 0;
+      this.spinPhase = randomPhase();
       this.lockFlash = 1;
       sound.play('meter_lock');
     } else if (this.stage === 'spin') {
@@ -491,13 +498,13 @@ export class BowlingScene extends ArcadeScene {
     this.gutterPlayed = false;
     this.bumperFlash = 0;
     this.ballDrift = 0;
-    this.lastBallX = roll.lane_x * 1.48;
+    this.lastBallX = roll.lane_x * LANE_X_FEET;
     this.resultFanfarePlayed = false;
     this.ballTrail = [];
     this.impactSparks = [];
     this.calloutText.setVisible(false);
     this.ballPos = {
-      x: roll.lane_x * 1.48,
+      x: roll.lane_x * LANE_X_FEET,
       y: -1.6,
       spinAngle: 0,
       inGutter: false,
@@ -690,7 +697,7 @@ export class BowlingScene extends ArcadeScene {
 
   private updatePlaybackAndCamera(dt: number, state: BowlingStateSnapshot): void {
     if (state.phase === 'aiming') {
-      const bx = this.isMyTurn() ? this.laneX * 1.48 : 0.0;
+      const bx = this.isMyTurn() ? this.laneX * LANE_X_FEET : 0.0;
       this.ballTrail = [];
       // Ball is held in bowler's hand during aiming!
       this.ballPos = { x: bx, y: -2.0, spinAngle: 0, inGutter: false, visible: false };
@@ -708,7 +715,7 @@ export class BowlingScene extends ArcadeScene {
       if (this.rollElapsed < RELEASE_DELAY) {
         // Bowler is stepping & swinging ball forward toward foul line
         this.ballPos = {
-          x: roll.lane_x * 1.48,
+          x: roll.lane_x * LANE_X_FEET,
           y: Phaser.Math.Linear(-2.4, 0.0, this.rollElapsed / RELEASE_DELAY),
           spinAngle: 0,
           inGutter: false,
@@ -1350,20 +1357,19 @@ export class BowlingScene extends ArcadeScene {
 
     // Live Curved Aim/Hook Preview Line on the lane when it's your turn!
     if (this.isMyTurn() && (this.stage === 'position' || this.stage === 'power' || this.stage === 'spin')) {
-      const startX = this.laneX * 1.48;
-      const previewSpin = this.stage === 'spin' ? this.evalSpin() : 0;
+      const spin = this.stage === 'spin' ? this.evalSpin() : 0;
+      const power = this.stage === 'spin' ? this.lockedPower : 0.76;
       const lineColor = this.stage === 'spin' ? 0xff2e88 : 0x38f9ff;
-      let px = startX;
-      let prevScreen = this.project(px, 0.5, 0.05);
-      for (let y = 3; y <= 58; y += 3) {
-        const backend = Math.max(0, (y - 30) / 30);
-        px = startX + previewSpin * (y * 0.008 + backend * backend * 1.25);
-        const cur = this.project(Phaser.Math.Clamp(px, -1.72, 1.72), y, 0.05);
-        if (prevScreen && cur) {
-          lg.lineStyle(2.8, lineColor, 0.85 * (1 - y / 75));
-          lg.lineBetween(prevScreen.sx, prevScreen.sy, cur.sx, cur.sy);
+      const path = ballPath(this.laneX, power, spin, state.bumpers, AIM_LINE_END_Y);
+      let prev = this.project(path[0].x, 0.5, 0.05);
+      for (let i = 6; i < path.length; i += 6) {
+        const cur = this.project(path[i].x, path[i].y, 0.05);
+        const fade = Phaser.Math.Clamp((AIM_LINE_END_Y - path[i].y) / (AIM_LINE_END_Y - AIM_LINE_FADE_Y), 0, 1);
+        if (prev && cur && fade > 0) {
+          lg.lineStyle(2.8, lineColor, 0.85 * fade);
+          lg.lineBetween(prev.sx, prev.sy, cur.sx, cur.sy);
         }
-        prevScreen = cur;
+        prev = cur;
       }
     }
 
@@ -1464,9 +1470,9 @@ export class BowlingScene extends ArcadeScene {
       : 0;
     const bowlerX =
       (isRolling && this.activeRoll
-        ? this.activeRoll.lane_x * 1.48
+        ? this.activeRoll.lane_x * LANE_X_FEET
         : this.isMyTurn()
-          ? this.laneX * 1.48
+          ? this.laneX * LANE_X_FEET
           : 0) - 0.34;
     const bowlerY = isRolling ? Phaser.Math.Linear(-3.6, -0.75, approachFrac) : -3.6;
 
@@ -1928,7 +1934,7 @@ export class BowlingScene extends ArcadeScene {
       locked: !isPos,
       palette: pal,
       needleColor: pal.primary,
-      centerZoneFrac: 0.14,
+      centerZoneFrac: 0,
       ticks: 7,
     });
 
@@ -1959,14 +1965,14 @@ export class BowlingScene extends ArcadeScene {
       locked: this.stage === 'submitted',
       palette: pal,
       needleColor: pal.secondary,
-      centerZoneFrac: 0.12,
+      centerZoneFrac: 0,
       ticks: 9,
     });
 
     // Crisp Row Headers & Dynamic Readouts
     const boardTxt =
       Math.abs(this.laneX) < 0.08
-        ? 'CENTER POCKET'
+        ? 'CENTER'
         : this.laneX > 0
           ? `RIGHT +${Math.round(this.laneX * 100)}%`
           : `LEFT ${Math.round(this.laneX * 100)}%`;
@@ -2000,18 +2006,19 @@ export class BowlingScene extends ArcadeScene {
       .setText(spinTxt)
       .setColor(isSpin ? pal.secondaryCss : pal.textMutedCss);
 
+    const firstBall = (this.latestState?.standing_pins.length ?? 10) === 10;
     if (isPos) {
       this.meterStepText.setText('STEP 1/3').setBackgroundColor(pal.primaryCss);
       this.meterTitleText.setText('LOCK LANE POSITION').setColor(pal.primaryCss);
-      this.meterHintText.setText('[SPACE] OR CLICK TO LOCK YOUR BOARD');
+      this.meterHintText.setText(firstBall ? '[SPACE] OR CLICK TO LOCK  •  START WIDE OF CENTER' : '[SPACE] OR CLICK TO LOCK  •  LINE UP THE PINS LEFT');
     } else if (isPower) {
       this.meterStepText.setText('STEP 2/3').setBackgroundColor(pal.greenCss);
       this.meterTitleText.setText('LOCK BALL SPEED').setColor(pal.greenCss);
-      this.meterHintText.setText('[SPACE] OR CLICK IN GREEN ZONE FOR STRIKE POWER');
+      this.meterHintText.setText('[SPACE] IN THE GREEN OR THE PINS WILL NOT CARRY');
     } else {
       this.meterStepText.setText('STEP 3/3').setBackgroundColor(pal.secondaryCss);
       this.meterTitleText.setText('LOCK SPIN / HOOK').setColor(pal.secondaryCss);
-      this.meterHintText.setText('[SPACE] OR CLICK TO RELEASE DOWN LANE!');
+      this.meterHintText.setText(firstBall ? '[SPACE] WHEN IT CURVES IN BESIDE THE HEAD PIN' : '[SPACE] WHEN IT CURVES INTO THE PINS LEFT');
     }
     this.meterHintText.setColor(pal.textMutedCss);
   }
