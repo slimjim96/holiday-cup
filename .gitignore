@@ -14,3 +14,9 @@ npm-debug.log*
 .env.local
 *.db
 *.sqlite
+
+# Raw Firefly audio dropbox (optimized files live in client/public/assets/)
+assets-inbox/sfx/*
+!assets-inbox/sfx/.gitkeep
+assets-inbox/music/*
+!assets-inbox/music/.gitkeep

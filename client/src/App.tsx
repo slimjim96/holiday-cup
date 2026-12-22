@@ -1,13 +1,18 @@
 import { useEffect, useState } from 'react';
+import { ApplesView } from './components/ApplesView';
 import { BowlingHud } from './components/BowlingHud';
+import { CupPodiumView } from './components/CupPodiumView';
 import { GolfHud } from './components/GolfHud';
 import { HeaderBar } from './components/HeaderBar';
 import { LandingView } from './components/LandingView';
 import { LobbyView } from './components/LobbyView';
 import { PokerHud } from './components/PokerHud';
 import { RacingHud } from './components/RacingHud';
-import { sound } from './services/sound';
+import { ScattergoriesView } from './components/ScattergoriesView';
+import { SeasonalBackdrop } from './components/SeasonalBackdrop';
+import { sound, type BgmTrack } from './services/sound';
 import { wsClient } from './services/wsClient';
+import { applyThemeToDocument, getSeasonalDefaultTheme, getTheme } from './themes/themes';
 import type { RoomSnapshot, ThemeId } from './types/protocol';
 
 interface ToastItem {
@@ -20,8 +25,9 @@ export function App() {
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('connecting');
   const [myId, setMyId] = useState<string | null>(null);
   const [room, setRoom] = useState<RoomSnapshot | null>(null);
-  const [previewTheme, setPreviewTheme] = useState<ThemeId>('holiday84');
+  const [previewTheme, setPreviewTheme] = useState<ThemeId>(() => getSeasonalDefaultTheme());
   const [muted, setMuted] = useState(false);
+  const [bgmEnabled, setBgmEnabled] = useState(false);
   const [crtEnabled, setCrtEnabled] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -41,8 +47,10 @@ export function App() {
   };
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', activeTheme);
-  }, [activeTheme]);
+    applyThemeToDocument(activeTheme);
+    const titlePrefix = room ? room.config.event_name : getTheme(activeTheme).defaultEventTitle;
+    document.title = `${titlePrefix} — Corporate Retro Arcade`;
+  }, [activeTheme, room?.config.event_name]);
 
   useEffect(() => {
     sound.preloadFireflyAssets();
@@ -87,10 +95,39 @@ export function App() {
     };
   }, []);
 
+  const activeBgmTrack: BgmTrack = !room || room.phase === 'lobby'
+    ? 'lobby'
+    : room.phase === 'podium'
+      ? 'podium'
+      : room.scattergories || room.apples
+        ? 'party'
+        : room.poker
+          ? 'poker'
+          : room.racing
+            ? 'racing'
+            : room.bowling
+              ? 'bowling'
+              : 'golf';
+
+  useEffect(() => {
+    void sound.syncBgm(activeBgmTrack, activeTheme);
+  }, [activeBgmTrack, activeTheme, bgmEnabled]);
+
   const handleToggleMute = () => {
     const next = !muted;
     setMuted(next);
     sound.setMuted(next);
+  };
+
+  const handleToggleBgm = () => {
+    const next = !bgmEnabled;
+    setBgmEnabled(next);
+    sound.setBgmEnabled(next);
+  };
+
+  const handlePlayAgain = () => {
+    sound.play('fanfare');
+    wsClient.send({ type: 'start_game' });
   };
 
   const handleLeaveRoom = () => {
@@ -101,16 +138,22 @@ export function App() {
   };
 
   return (
-    <div className={`app-shell ${crtEnabled ? 'crt-enabled' : ''}`}>
+    <div className={`app-shell ${crtEnabled ? 'crt-enabled' : ''}`} data-motif={getTheme(activeTheme).phaser.motif}>
       <div className="retro-grid-bg" />
+      {/* The canvas games cover the page and bring their own weather */}
+      {!(room?.golf || room?.bowling || room?.racing || room?.poker) && (
+        <SeasonalBackdrop themeId={activeTheme} />
+      )}
 
       <HeaderBar
         room={room}
         themeId={activeTheme}
         wsStatus={wsStatus}
         muted={muted}
+        bgmEnabled={bgmEnabled}
         crtEnabled={crtEnabled}
         onToggleMute={handleToggleMute}
+        onToggleBgm={handleToggleBgm}
         onToggleCrt={() => setCrtEnabled((v) => !v)}
         onLeaveRoom={handleLeaveRoom}
       />
@@ -152,6 +195,62 @@ export function App() {
             sound.play('fanfare');
             wsClient.send({ type: 'start_game' });
           }}
+          onShowPodium={() => {
+            sound.play('podium_fanfare');
+            wsClient.send({ type: 'show_podium' });
+          }}
+        />
+      ) : room.phase === 'podium' ? (
+        <CupPodiumView
+          room={room}
+          myId={myId}
+          onReturnToLobby={() => {
+            sound.play('click');
+            wsClient.send({ type: 'return_to_lobby' });
+          }}
+        />
+      ) : room.scattergories ? (
+        <ScattergoriesView
+          room={room}
+          myId={myId}
+          onSubmitAnswers={(answers) => {
+            wsClient.send({ type: 'scatter_submit_answers', answers });
+          }}
+          onToggleObjection={(category_index, target_player_id) => {
+            wsClient.send({ type: 'scatter_toggle_objection', category_index, target_player_id });
+          }}
+          onAdvance={() => {
+            sound.play('click');
+            wsClient.send({ type: 'scatter_advance' });
+          }}
+          onPlayAgain={handlePlayAgain}
+          onReturnToLobby={() => {
+            sound.play('click');
+            wsClient.send({ type: 'return_to_lobby' });
+          }}
+        />
+      ) : room.apples ? (
+        <ApplesView
+          room={room}
+          myId={myId}
+          onSubmitCard={(card_id) => {
+            wsClient.send({ type: 'apples_submit_card', card_id });
+          }}
+          onPickWinner={(submission_id) => {
+            wsClient.send({ type: 'apples_pick_winner', submission_id });
+          }}
+          onAudienceVote={(submission_id) => {
+            wsClient.send({ type: 'apples_audience_vote', submission_id });
+          }}
+          onAdvance={() => {
+            sound.play('click');
+            wsClient.send({ type: 'apples_advance' });
+          }}
+          onPlayAgain={handlePlayAgain}
+          onReturnToLobby={() => {
+            sound.play('click');
+            wsClient.send({ type: 'return_to_lobby' });
+          }}
         />
       ) : room.poker ? (
         <PokerHud
@@ -164,6 +263,7 @@ export function App() {
             sound.play('click');
             wsClient.send({ type: 'poker_next_hand' });
           }}
+          onPlayAgain={handlePlayAgain}
           onReturnToLobby={() => {
             sound.play('click');
             wsClient.send({ type: 'return_to_lobby' });
@@ -176,6 +276,7 @@ export function App() {
           onTelemetry={(payload) => {
             wsClient.send({ type: 'racing_update', ...payload });
           }}
+          onPlayAgain={handlePlayAgain}
           onReturnToLobby={() => {
             sound.play('click');
             wsClient.send({ type: 'return_to_lobby' });
@@ -192,6 +293,7 @@ export function App() {
             sound.play('click');
             wsClient.send({ type: 'bowling_advance' });
           }}
+          onPlayAgain={handlePlayAgain}
           onReturnToLobby={() => {
             sound.play('click');
             wsClient.send({ type: 'return_to_lobby' });
@@ -208,6 +310,7 @@ export function App() {
             sound.play('click');
             wsClient.send({ type: 'golf_advance' });
           }}
+          onPlayAgain={handlePlayAgain}
           onReturnToLobby={() => {
             sound.play('click');
             wsClient.send({ type: 'return_to_lobby' });

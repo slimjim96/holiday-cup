@@ -1,12 +1,24 @@
 import { useEffect, useState } from 'react';
 import type { MemberView, RoomSnapshot } from '../types/protocol';
 import { GolfCanvas } from '../games/golf/GolfCanvas';
+import { useDelayedReveal } from './useDelayedReveal';
+
+const LANDING_HOLD_MS = 2000;
+
+/** Plain-language version of what the wind will do to a well-struck shot. */
+function describeWindPush(rightFt: number, longFt: number): string {
+  const parts: string[] = [];
+  if (Math.abs(rightFt) >= 3) parts.push(`${Math.abs(rightFt)} FT ${rightFt > 0 ? 'RIGHT' : 'LEFT'}`);
+  if (Math.abs(longFt) >= 3) parts.push(`${Math.abs(longFt)} FT ${longFt > 0 ? 'LONG' : 'SHORT'}`);
+  return parts.length > 0 ? `DRIFTS ${parts.join(' + ')}` : 'NO REAL EFFECT';
+}
 
 interface GolfHudProps {
   room: RoomSnapshot;
   myId: string | null;
   onSubmitShot: (power: number, aim: number) => void;
   onAdvance: () => void;
+  onPlayAgain: () => void;
   onReturnToLobby: () => void;
 }
 
@@ -15,6 +27,7 @@ export function GolfHud({
   myId,
   onSubmitShot,
   onAdvance,
+  onPlayAgain,
   onReturnToLobby,
 }: GolfHudProps) {
   const golf = room.golf;
@@ -31,6 +44,9 @@ export function GolfHud({
     const id = window.setInterval(() => setNowMs(Date.now()), 250);
     return () => window.clearInterval(id);
   }, []);
+
+  // Let everyone see where the ball finished before the scorecard covers the green
+  const scorecardOpen = useDelayedReveal(golf?.phase === 'shot_summary', LANDING_HOLD_MS);
 
   if (!golf) return null;
 
@@ -51,7 +67,7 @@ export function GolfHud({
   const windAngleDeg = Math.round((Math.atan2(golf.hole.wind_x, golf.hole.wind_y) * 180) / Math.PI);
 
   const showScoreboardOverlay =
-    golf.phase === 'shot_summary' ||
+    (golf.phase === 'shot_summary' && scorecardOpen) ||
     golf.phase === 'hole_summary' ||
     golf.phase === 'match_complete';
 
@@ -98,6 +114,9 @@ export function GolfHud({
               ↑
             </span>
             <span className="font-display">WIND {windMph} MPH</span>
+            <span className="font-display" style={{ color: 'var(--accent-gold)' }}>
+              {describeWindPush(golf.hole.wind_push_right_ft, golf.hole.wind_push_long_ft)}
+            </span>
           </div>
         </div>
 
@@ -163,6 +182,7 @@ export function GolfHud({
           members={room.members}
           myId={myId}
           theme={room.config.theme}
+          companyName={room.config.company_name}
           onSubmitShot={onSubmitShot}
         />
 
@@ -183,6 +203,20 @@ export function GolfHud({
           <div className="controls-banner">
             ⛳ <strong style={{ color: golf.last_shot.player_color }}>{golf.last_shot.player_name}</strong> TEE SHOT IN
             FLIGHT — BALL CAM ACTIVE
+          </div>
+        )}
+
+        {golf.phase === 'shot_summary' && !scorecardOpen && golf.last_shot && (
+          <div className="landing-ribbon font-display">
+            <span style={{ color: golf.last_shot.player_color }}>{golf.last_shot.player_name}</span>
+            <strong>
+              {golf.last_shot.hole_in_one
+                ? 'HOLE IN ONE!'
+                : golf.last_shot.in_water
+                  ? 'SPLASH!'
+                  : `${golf.last_shot.distance_ft.toFixed(1)} FT TO PIN`}
+            </strong>
+            <span style={{ color: 'var(--accent-green)' }}>+{golf.last_shot.points} PTS</span>
           </div>
         )}
 
@@ -334,9 +368,14 @@ export function GolfHud({
               >
                 {golf.phase === 'match_complete' ? (
                   isHost ? (
-                    <button type="button" className="btn btn-primary" onClick={onReturnToLobby}>
-                      RETURN TO ROOM LOBBY
-                    </button>
+                    <>
+                      <button type="button" className="btn btn-secondary" onClick={onPlayAgain}>
+                        ↻ PLAY AGAIN
+                      </button>
+                      <button type="button" className="btn btn-primary" onClick={onReturnToLobby}>
+                        RETURN TO ROOM LOBBY
+                      </button>
+                    </>
                   ) : (
                     <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                       Waiting for host to return to lobby...

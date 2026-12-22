@@ -67,10 +67,11 @@ pub struct BowlingMatch {
     pub players: HashMap<String, BowlingPlayerMeta>,
     frames_by_player: HashMap<String, Vec<FrameRolls>>,
     pub cup_awarded: bool,
+    bumpers: bool,
 }
 
 impl BowlingMatch {
-    pub fn new(players: Vec<BowlingPlayerMeta>, now_ms: u64) -> Self {
+    pub fn new(players: Vec<BowlingPlayerMeta>, bumpers: bool, now_ms: u64) -> Self {
         let turn_order: Vec<String> = players.iter().map(|p| p.id.clone()).collect();
         let mut player_map = HashMap::new();
         let mut frames_by_player = HashMap::new();
@@ -92,6 +93,7 @@ impl BowlingMatch {
             players: player_map,
             frames_by_player,
             cup_awarded: false,
+            bumpers,
         }
     }
 
@@ -150,6 +152,7 @@ impl BowlingMatch {
             clamped_power,
             clamped_spin,
             timed_out,
+            self.bumpers,
         );
 
         // Apply roll result to player's frame sheet
@@ -321,6 +324,7 @@ impl BowlingMatch {
             server_now_ms: now_ms,
             last_roll: self.last_roll.clone(),
             sheets: self.compute_sheets(),
+            bumpers: self.bumpers,
         }
     }
 }
@@ -534,6 +538,7 @@ pub fn simulate_roll(
     power: f64,
     spin: f64,
     timed_out: bool,
+    bumpers: bool,
 ) -> BowlingRollRecord {
     let mut pins: Vec<SimPin> = PIN_POSITIONS
         .iter()
@@ -562,6 +567,7 @@ pub fn simulate_roll(
     let mut bvy = 20.5 + power * 13.5; // 20.5..34.0 ft/s (~14..23 mph)
     let mut spin_angle = 0.0f64;
     let mut in_gutter = false;
+    let mut hook_left = 1.0f64; // a bumper scrubs most of the hook off the ball
     let mut impact_time: Option<f64> = None;
 
     let dt = 0.012f64;
@@ -595,12 +601,19 @@ pub fn simulate_roll(
                     spin * 1.2
                 };
 
-                bvx += hook_accel * dt;
+                bvx += hook_accel * hook_left * dt;
                 // Gentle lane friction on forward velocity
                 bvy = (bvy - 0.55 * dt).max(12.0);
                 bx += bvx * dt;
                 by += bvy * dt;
                 spin_angle += (bvy * 0.55 + spin.abs() * 8.0) * dt;
+
+                let rail = LANE_HALF_W - BALL_RADIUS;
+                if bumpers && bx.abs() > rail && bx * bvx > 0.0 && by < 59.4 {
+                    bx = rail * bx.signum();
+                    bvx *= -0.8;
+                    hook_left *= 0.25;
+                }
 
                 // Gutter drop check before pin deck
                 if bx.abs() > LANE_HALF_W && by < 59.4 {
@@ -836,8 +849,8 @@ mod tests {
         let all_pins: Vec<u8> = (1..=10).collect();
 
         // Strong pocket curve from right side hooking left into 1-3 pocket
-        let r1 = simulate_roll(&p, 1, 1, &all_pins, 0.55, 0.85, -0.42, false);
-        let r2 = simulate_roll(&p, 1, 1, &all_pins, 0.55, 0.85, -0.42, false);
+        let r1 = simulate_roll(&p, 1, 1, &all_pins, 0.55, 0.85, -0.42, false, false);
+        let r2 = simulate_roll(&p, 1, 1, &all_pins, 0.55, 0.85, -0.42, false, false);
         assert_eq!(r1.pins_knocked, r2.pins_knocked);
         assert_eq!(r1.trajectory.len(), r2.trajectory.len());
         assert!(
@@ -847,8 +860,14 @@ mod tests {
         );
 
         // Extreme edge + outward spin goes into gutter
-        let gutter = simulate_roll(&p, 1, 1, &all_pins, 0.95, 0.6, 0.8, false);
+        let gutter = simulate_roll(&p, 1, 1, &all_pins, 0.95, 0.6, 0.8, false, false);
         assert!(gutter.is_gutter);
         assert_eq!(gutter.pins_knocked, 0);
+
+        // The same throw stays on the lane with bumpers up
+        let saved = simulate_roll(&p, 1, 1, &all_pins, 0.95, 0.6, 0.8, false, true);
+        assert!(!saved.is_gutter);
+        assert!(saved.trajectory.iter().all(|t| !t.in_gutter));
+        assert!(saved.pins_knocked > 0);
     }
 }

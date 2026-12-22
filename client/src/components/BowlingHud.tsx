@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
 import { BowlingCanvas } from '../games/bowling/BowlingCanvas';
 import type { BowlingPlayerSheet, MemberView, RoomSnapshot } from '../types/protocol';
+import { useDelayedReveal } from './useDelayedReveal';
+
+const PIN_HOLD_MS = 1700;
 
 interface BowlingHudProps {
   room: RoomSnapshot;
   myId: string | null;
   onSubmitRoll: (laneX: number, power: number, spin: number) => void;
   onAdvance: () => void;
+  onPlayAgain: () => void;
   onReturnToLobby: () => void;
 }
 
@@ -78,6 +82,7 @@ export function BowlingHud({
   myId,
   onSubmitRoll,
   onAdvance,
+  onPlayAgain,
   onReturnToLobby,
 }: BowlingHudProps) {
   const bowling = room.bowling;
@@ -94,6 +99,12 @@ export function BowlingHud({
     const id = window.setInterval(() => setNowMs(Date.now()), 250);
     return () => window.clearInterval(id);
   }, []);
+
+  // Leave the pins and the celebration in view before the scoreboard covers them
+  const showOverlay = useDelayedReveal(
+    bowling?.phase === 'frame_summary' || bowling?.phase === 'match_complete',
+    PIN_HOLD_MS,
+  );
 
   if (!bowling) return null;
 
@@ -113,13 +124,11 @@ export function BowlingHud({
     ? Math.max(0, Math.ceil((bowling.phase_ends_at_ms - serverNowEst) / 1000))
     : null;
 
-  const showOverlay =
-    bowling.phase === 'frame_summary' || bowling.phase === 'match_complete';
   const canAdvance =
     isHost || (bowling.last_roll !== null && bowling.last_roll.player_id === myId);
 
   return (
-    <section className="golf-stage">
+    <section className="golf-stage bowling-stage">
       {/* Top Bowling Telemetry + Live Active Bowler 10-Frame Strip */}
       <div className="golf-hud-top">
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
@@ -201,8 +210,10 @@ export function BowlingHud({
       <div className="golf-canvas-wrap">
         <BowlingCanvas
           bowling={bowling}
+          members={room.members}
           myId={myId}
           theme={room.config.theme}
+          companyName={room.config.company_name}
           onSubmitRoll={onSubmitRoll}
         />
 
@@ -223,7 +234,9 @@ export function BowlingHud({
           <div className="controls-banner">
             🎳 <strong style={{ color: bowling.last_roll.player_color }}>{bowling.last_roll.player_name}</strong>{' '}
             KNOCKED {bowling.last_roll.pins_knocked} PIN{bowling.last_roll.pins_knocked === 1 ? '' : 'S'} —{' '}
-            {bowling.standing_pins.length === 10
+            {bowling.last_roll.pins_knocked === 0
+              ? 'SHAKE IT OFF, ONE MORE TRY'
+              : bowling.standing_pins.length === 10
               ? 'FRESH RACK! BONUS BALL UP NEXT'
               : `${bowling.standing_pins.length} PIN${bowling.standing_pins.length === 1 ? '' : 'S'} LEFT FOR SPARE!`}
           </div>
@@ -327,9 +340,14 @@ export function BowlingHud({
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
                 {bowling.phase === 'match_complete' ? (
                   isHost ? (
-                    <button type="button" className="btn btn-primary" onClick={onReturnToLobby}>
-                      RETURN TO ROOM LOBBY
-                    </button>
+                    <>
+                      <button type="button" className="btn btn-secondary" onClick={onPlayAgain}>
+                        ↻ PLAY AGAIN
+                      </button>
+                      <button type="button" className="btn btn-primary" onClick={onReturnToLobby}>
+                        RETURN TO ROOM LOBBY
+                      </button>
+                    </>
                   ) : (
                     <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                       Waiting for host to return to lobby...

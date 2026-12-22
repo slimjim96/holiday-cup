@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { THEMES } from '../themes/themes';
+import { getTheme } from '../themes/themes';
 import type { RoomSnapshot, ThemeId } from '../types/protocol';
 
 interface HeaderBarProps {
@@ -7,8 +7,10 @@ interface HeaderBarProps {
   themeId: ThemeId;
   wsStatus: 'connecting' | 'open' | 'closed';
   muted: boolean;
+  bgmEnabled: boolean;
   crtEnabled: boolean;
   onToggleMute: () => void;
+  onToggleBgm: () => void;
   onToggleCrt: () => void;
   onLeaveRoom: () => void;
 }
@@ -18,13 +20,15 @@ export function HeaderBar({
   themeId,
   wsStatus,
   muted,
+  bgmEnabled,
   crtEnabled,
   onToggleMute,
+  onToggleBgm,
   onToggleCrt,
   onLeaveRoom,
 }: HeaderBarProps) {
   const [copied, setCopied] = useState(false);
-  const theme = THEMES[themeId];
+  const theme = getTheme(themeId);
 
   const handleCopyInvite = async () => {
     if (!room) return;
@@ -89,6 +93,15 @@ export function HeaderBar({
           title="Toggle 80s CRT scanlines"
         >
           CRT: {crtEnabled ? 'ON' : 'OFF'}
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={onToggleBgm}
+          title="Toggle background arcade music (Firefly MP3 or retro synth)"
+        >
+          BGM: {bgmEnabled ? 'ON' : 'OFF'}
         </button>
 
         <button

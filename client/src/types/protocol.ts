@@ -1,10 +1,24 @@
-export type GameKind = 'golf' | 'bowling' | 'racing' | 'texas_holdem';
+export type GameKind =
+  | 'golf'
+  | 'bowling'
+  | 'racing'
+  | 'texas_holdem'
+  | 'scattergories'
+  | 'apples_to_apples';
 
-export type ThemeId = 'holiday84' | 'synthwave' | 'farewell';
+export type ThemeId =
+  | 'synthwave'
+  | 'winter'
+  | 'st_patricks'
+  | 'summer'
+  | 'autumn'
+  | 'halloween'
+  | 'holiday84'
+  | 'farewell';
 
 export type MemberRole = 'player' | 'spectator';
 
-export type RoomPhase = 'lobby' | 'in_game';
+export type RoomPhase = 'lobby' | 'in_game' | 'podium';
 
 export interface MemberView {
   id: string;
@@ -25,6 +39,7 @@ export interface RoomConfig {
   theme: ThemeId;
   selected_game: GameKind;
   golf_holes: number;
+  bowling_bumpers: boolean;
 }
 
 export interface RoomSnapshot {
@@ -37,6 +52,8 @@ export interface RoomSnapshot {
   bowling: BowlingStateSnapshot | null;
   racing: RacingStateSnapshot | null;
   poker: PokerStateSnapshot | null;
+  scattergories: ScattergoriesStateSnapshot | null;
+  apples: ApplesStateSnapshot | null;
 }
 
 // ============================================================
@@ -95,6 +112,9 @@ export interface GolfHole {
   trees: TreeObstacle[];
   hills: TerrainHill[];
   green_elevation: number;
+  pin_power: number;
+  wind_push_right_ft: number;
+  wind_push_long_ft: number;
 }
 
 export type TrajectoryEvent =
@@ -252,6 +272,7 @@ export interface BowlingStateSnapshot {
   server_now_ms: number;
   last_roll: BowlingRollRecord | null;
   sheets: BowlingPlayerSheet[];
+  bumpers: boolean;
 }
 
 // ============================================================
@@ -300,6 +321,7 @@ export interface RacerStateView {
   finished: boolean;
   finish_time_ms: number | null;
   cup_points_awarded: number;
+  is_bot: boolean;
 }
 
 export interface RacingStateSnapshot {
@@ -386,6 +408,119 @@ export type PokerActionPayload =
   | { action: 'all_in' };
 
 // ============================================================
+// Scatterblitz '84 (Scattergories-style Party Game)
+// ============================================================
+
+export type ScatterPhase = 'answering' | 'review' | 'match_complete';
+
+export interface ScatterAnswerView {
+  player_id: string;
+  player_name: string;
+  player_initials: string;
+  player_color: string;
+  text: string;
+  valid_letter: boolean;
+  is_duplicate: boolean;
+  is_alliteration: boolean;
+  overruled: boolean;
+  objection_count: number;
+  objection_threshold: number;
+  my_objected: boolean;
+  points: number;
+}
+
+export interface ScatterCategoryReview {
+  category_index: number;
+  category: string;
+  answers: ScatterAnswerView[];
+}
+
+export interface ScatterStandingView {
+  player_id: string;
+  player_name: string;
+  player_initials: string;
+  player_color: string;
+  is_bot: boolean;
+  round_points: number;
+  total_points: number;
+  submitted_current_round: boolean;
+}
+
+export interface ScattergoriesStateSnapshot {
+  round_number: number;
+  total_rounds: number;
+  letter: string;
+  categories: string[];
+  phase: ScatterPhase;
+  phase_ends_at_ms: number | null;
+  server_now_ms: number;
+  my_answers: string[];
+  my_submitted: boolean;
+  review: ScatterCategoryReview[];
+  standings: ScatterStandingView[];
+}
+
+// ============================================================
+// Apples to Arcade (Apples-to-Apples Party Game)
+// ============================================================
+
+export type ApplesPhase = 'submitting' | 'judging' | 'round_result' | 'match_complete';
+
+export interface GreenPromptCard {
+  id: number;
+  title: string;
+  subtitle: string;
+}
+
+export interface RedAnswerCard {
+  id: number;
+  title: string;
+  flavor: string;
+}
+
+export interface ApplesSubmissionView {
+  submission_id: string;
+  card: RedAnswerCard;
+  player_id: string | null;
+  player_name: string | null;
+  player_initials: string | null;
+  player_color: string | null;
+  is_winner: boolean;
+  audience_votes: number;
+  is_audience_favorite: boolean;
+}
+
+export interface ApplesStandingView {
+  player_id: string;
+  player_name: string;
+  player_initials: string;
+  player_color: string;
+  is_bot: boolean;
+  is_judge: boolean;
+  submitted: boolean;
+  green_cards_won: number;
+  total_points: number;
+}
+
+export interface ApplesStateSnapshot {
+  round_number: number;
+  total_rounds: number;
+  phase: ApplesPhase;
+  judge_id: string;
+  judge_name: string;
+  green_card: GreenPromptCard;
+  phase_ends_at_ms: number | null;
+  server_now_ms: number;
+  my_hand: RedAnswerCard[];
+  my_submitted_card_id: number | null;
+  my_audience_vote_id: string | null;
+  submissions: ApplesSubmissionView[];
+  winner_name: string | null;
+  winner_card_title: string | null;
+  standings: ApplesStandingView[];
+}
+
+// ============================================================
 // WebSocket Messages
 // ============================================================
 
@@ -417,11 +552,13 @@ export type ClientMessage =
       theme?: ThemeId;
       selected_game?: GameKind;
       golf_holes?: number;
+      bowling_bumpers?: boolean;
       company_name?: string;
       event_name?: string;
     }
   | { type: 'start_game' }
   | { type: 'return_to_lobby' }
+  | { type: 'show_podium' }
   | { type: 'golf_submit_shot'; power: number; aim: number }
   | { type: 'golf_advance' }
   | { type: 'bowling_submit_roll'; lane_x: number; power: number; spin: number }
@@ -436,6 +573,13 @@ export type ClientMessage =
     }
   | ({ type: 'poker_action' } & PokerActionPayload)
   | { type: 'poker_next_hand' }
+  | { type: 'scatter_submit_answers'; answers: string[] }
+  | { type: 'scatter_toggle_objection'; category_index: number; target_player_id: string }
+  | { type: 'scatter_advance' }
+  | { type: 'apples_submit_card'; card_id: number }
+  | { type: 'apples_pick_winner'; submission_id: string }
+  | { type: 'apples_audience_vote'; submission_id: string }
+  | { type: 'apples_advance' }
   | { type: 'ping' };
 
 export type ServerMessage =

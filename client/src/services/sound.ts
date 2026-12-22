@@ -1,3 +1,5 @@
+import type { ThemeId } from '../types/protocol';
+
 export type SfxName =
   | 'click'
   | 'meter_lock'
@@ -9,6 +11,8 @@ export type SfxName =
   | 'hole_in_one'
   | 'turn_chime'
   | 'fanfare'
+  | 'crowd_cheer'
+  | 'podium_fanfare'
   | 'bowl_roll'
   | 'pin_crash'
   | 'gutter'
@@ -19,6 +23,8 @@ export type SfxName =
   | 'turbo_boost'
   | 'crash'
   | 'oil_spin'
+  | 'car_bump'
+  | 'tire_squeal'
   | 'lap_chime'
   | 'card_deal'
   | 'chip_bet'
@@ -26,16 +32,31 @@ export type SfxName =
   | 'fold_whoosh'
   | 'pot_win';
 
+export type BgmTrack = 'lobby' | 'golf' | 'bowling' | 'racing' | 'poker' | 'party' | 'podium';
+
 /**
  * SoundManager supports drop-in Adobe Firefly audio assets placed in:
- *   client/public/assets/sfx/<name>.mp3  (or .ogg)
- * If a custom Firefly asset isn't present yet, it synthesizes crisp 80s Web Audio SFX.
+ *   client/public/assets/sfx/<name>.mp3
+ *   client/public/assets/music/<track>.mp3 (and optional lobby_<theme>.mp3)
+ *
+ * When a custom Firefly asset isn't present yet, it synthesizes crisp 80s Web Audio
+ * fallbacks for both SFX and subtle background synth loops.
  */
 class SoundManager {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private bgmEnabled = false;
+  private currentBgmTrack: BgmTrack = 'lobby';
+  private currentTheme: ThemeId = 'synthwave';
+
   private customBuffers = new Map<SfxName, AudioBuffer | null>();
   private loading = new Set<SfxName>();
+
+  private bgmAudioEl: HTMLAudioElement | null = null;
+  private bgmLoadedKey: string | null = null;
+  private bgmMissingKeys = new Set<string>();
+  private synthLoopTimer: number | null = null;
+  private synthStep = 0;
 
   public isMuted(): boolean {
     return this.muted;
@@ -45,11 +66,169 @@ class SoundManager {
     this.muted = muted;
   }
 
-  private ensureContext(): AudioContext | null {
-    if (this.muted) return null;
+  public isBgmEnabled(): boolean {
+    return this.bgmEnabled;
+  }
+
+  public setBgmEnabled(enabled: boolean): void {
+    this.bgmEnabled = enabled;
+    if (!enabled) {
+      this.stopBgmPlayback();
+    } else {
+      void this.syncBgm(this.currentBgmTrack, this.currentTheme);
+    }
+  }
+
+  public async syncBgm(track: BgmTrack, theme: ThemeId): Promise<void> {
+    this.currentBgmTrack = track;
+    this.currentTheme = theme;
+    if (!this.bgmEnabled) {
+      this.stopBgmPlayback();
+      return;
+    }
+
+    const candidates =
+      track === 'lobby' ? [`lobby_${theme}`, 'lobby'] : [track, 'lobby'];
+
+    for (const key of candidates) {
+      if (this.bgmMissingKeys.has(key)) continue;
+      if (this.bgmLoadedKey === key && this.bgmAudioEl) {
+        if (this.bgmAudioEl.paused) {
+          void this.bgmAudioEl.play().catch(() => {});
+        }
+        return;
+      }
+      const ok = await this.tryStartBgmFile(key);
+      if (ok) return;
+    }
+
+    // No custom Firefly .mp3 found yet -> play gentle 80s procedural synth pad loop
+    this.stopFileBgm();
+    this.startProceduralBgm();
+  }
+
+  private async tryStartBgmFile(key: string): Promise<boolean> {
+    try {
+      const url = `/assets/music/${key}.mp3`;
+      const resp = await fetch(url, { method: 'HEAD' });
+      const ct = resp.headers.get('content-type') || '';
+      if (!resp.ok || !ct.includes('audio')) {
+        this.bgmMissingKeys.add(key);
+        return false;
+      }
+      if (!this.bgmEnabled) return true;
+      this.stopProceduralBgm();
+      this.stopFileBgm();
+      const audio = new Audio(url);
+      audio.loop = true;
+      audio.volume = 0.28;
+      this.bgmAudioEl = audio;
+      this.bgmLoadedKey = key;
+      await audio.play().catch(() => {});
+      return true;
+    } catch {
+      this.bgmMissingKeys.add(key);
+      return false;
+    }
+  }
+
+  private stopFileBgm(): void {
+    if (this.bgmAudioEl) {
+      this.bgmAudioEl.pause();
+      this.bgmAudioEl.currentTime = 0;
+      this.bgmAudioEl = null;
+      this.bgmLoadedKey = null;
+    }
+  }
+
+  private startProceduralBgm(): void {
+    if (this.synthLoopTimer !== null || typeof window === 'undefined') return;
+    // Gentle low-volume 80s arpeggio pad that shifts chord progression per context
+    const chordsByTrack: Record<BgmTrack, number[][]> = {
+      lobby: [
+        [220, 261.63, 329.63, 392.0],
+        [174.61, 220.0, 261.63, 329.63],
+        [196.0, 246.94, 293.66, 392.0],
+        [164.81, 196.0, 246.94, 329.63],
+      ],
+      golf: [
+        [261.63, 329.63, 392.0, 493.88],
+        [220.0, 261.63, 329.63, 392.0],
+        [174.61, 220.0, 261.63, 329.63],
+        [196.0, 246.94, 293.66, 392.0],
+      ],
+      bowling: [
+        [196.0, 246.94, 293.66, 349.23],
+        [220.0, 261.63, 329.63, 392.0],
+        [261.63, 329.63, 392.0, 440.0],
+        [196.0, 246.94, 293.66, 392.0],
+      ],
+      racing: [
+        [220.0, 261.63, 329.63, 440.0],
+        [246.94, 293.66, 369.99, 493.88],
+        [261.63, 329.63, 392.0, 523.25],
+        [196.0, 246.94, 293.66, 392.0],
+      ],
+      poker: [
+        [174.61, 207.65, 261.63, 311.13],
+        [196.0, 233.08, 293.66, 349.23],
+        [164.81, 196.0, 246.94, 293.66],
+        [146.83, 174.61, 220.0, 261.63],
+      ],
+      party: [
+        [261.63, 329.63, 392.0, 523.25],
+        [293.66, 349.23, 440.0, 587.33],
+        [196.0, 246.94, 293.66, 392.0],
+        [220.0, 261.63, 329.63, 440.0],
+      ],
+      podium: [
+        [261.63, 329.63, 392.0, 523.25],
+        [293.66, 369.99, 440.0, 587.33],
+        [329.63, 392.0, 493.88, 659.25],
+        [261.63, 329.63, 392.0, 523.25],
+      ],
+    };
+
+    const tick = () => {
+      if (!this.bgmEnabled) return;
+      const ctx = this.ensureContext(true);
+      if (!ctx) return;
+      const prog = chordsByTrack[this.currentBgmTrack] ?? chordsByTrack.lobby;
+      const chord = prog[Math.floor(this.synthStep / 4) % prog.length];
+      const note = chord[this.synthStep % chord.length];
+      const now = ctx.currentTime;
+
+      // Soft pulsing synth arpeggio + subtle bass root every 4 beats
+      this.tone(ctx, note, note, 0.24, 'triangle', 0.032, now);
+      if (this.synthStep % 4 === 0) {
+        this.tone(ctx, chord[0] * 0.5, chord[0] * 0.5, 0.55, 'sine', 0.045, now);
+      }
+      this.synthStep++;
+    };
+
+    tick();
+    this.synthLoopTimer = window.setInterval(tick, 270);
+  }
+
+  private stopProceduralBgm(): void {
+    if (this.synthLoopTimer !== null) {
+      window.clearInterval(this.synthLoopTimer);
+      this.synthLoopTimer = null;
+    }
+  }
+
+  private stopBgmPlayback(): void {
+    this.stopFileBgm();
+    this.stopProceduralBgm();
+  }
+
+  private ensureContext(forBgm = false): AudioContext | null {
+    if (!forBgm && this.muted) return null;
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
       }
@@ -72,6 +251,8 @@ class SoundManager {
       'hole_in_one',
       'turn_chime',
       'fanfare',
+      'crowd_cheer',
+      'podium_fanfare',
       'bowl_roll',
       'pin_crash',
       'gutter',
@@ -82,6 +263,8 @@ class SoundManager {
       'turbo_boost',
       'crash',
       'oil_spin',
+      'car_bump',
+      'tire_squeal',
       'lap_chime',
       'card_deal',
       'chip_bet',
@@ -174,6 +357,17 @@ class SoundManager {
           this.tone(ctx, freq, freq, 0.18, 'triangle', 0.12, now + i * 0.1);
         });
         break;
+      case 'crowd_cheer':
+        this.noiseSweep(ctx, 0.8, 900, 1400, 0.1, now);
+        [523.25, 659.25, 783.99].forEach((freq, i) => {
+          this.tone(ctx, freq, freq * 1.02, 0.22, 'triangle', 0.08, now + i * 0.07);
+        });
+        break;
+      case 'podium_fanfare':
+        [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5, 1318.5].forEach((freq, i) => {
+          this.tone(ctx, freq, freq, i === 6 ? 0.55 : 0.16, 'triangle', 0.13, now + i * 0.11);
+        });
+        break;
       case 'bowl_roll':
         this.noiseSweep(ctx, 0.45, 190, 120, 0.12, now);
         this.tone(ctx, 110, 82, 0.35, 'triangle', 0.08, now);
@@ -212,6 +406,14 @@ class SoundManager {
       case 'oil_spin':
         this.tone(ctx, 740, 320, 0.25, 'triangle', 0.11, now);
         this.tone(ctx, 520, 260, 0.22, 'sine', 0.09, now + 0.14);
+        break;
+      case 'car_bump':
+        this.noiseSweep(ctx, 0.12, 700, 160, 0.16, now);
+        this.tone(ctx, 120, 60, 0.12, 'square', 0.1, now);
+        break;
+      case 'tire_squeal':
+        this.noiseSweep(ctx, 0.3, 2600, 1900, 0.05, now);
+        this.tone(ctx, 980, 860, 0.3, 'triangle', 0.035, now);
         break;
       case 'lap_chime':
         [659.25, 880, 1174.66].forEach((freq, i) => {

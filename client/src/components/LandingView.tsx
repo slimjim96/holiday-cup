@@ -1,6 +1,8 @@
 import { FormEvent, useState } from 'react';
-import { GAME_CABINETS, THEMES } from '../themes/themes';
+import { GAME_CABINETS, getTheme } from '../themes/themes';
 import type { MemberRole, ThemeId } from '../types/protocol';
+import { CabinetArtwork } from './CabinetArtwork';
+import { ThemePicker } from './ThemePicker';
 
 interface LandingViewProps {
   initialRoomCode: string;
@@ -25,19 +27,27 @@ export function LandingView({
 }: LandingViewProps) {
   const [hostName, setHostName] = useState('');
   const [companyName, setCompanyName] = useState('ACME DIGITAL');
-  const [eventName, setEventName] = useState("HOLIDAY CUP '84");
+  const [eventName, setEventName] = useState(() => getTheme(previewTheme).defaultEventTitle);
+  const [eventNameEdited, setEventNameEdited] = useState(false);
   const [golfHoles, setGolfHoles] = useState<number>(3);
 
   const [joinName, setJoinName] = useState('');
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [joinRole, setJoinRole] = useState<MemberRole>('player');
 
+  const handleThemePick = (nextTheme: ThemeId) => {
+    onPreviewThemeChange(nextTheme);
+    if (!eventNameEdited) {
+      setEventName(getTheme(nextTheme).defaultEventTitle);
+    }
+  };
+
   const handleCreate = (e: FormEvent) => {
     e.preventDefault();
     onCreateRoom({
       player_name: hostName.trim() || 'Host',
       company_name: companyName.trim() || 'ACME CORP',
-      event_name: eventName.trim() || "HOLIDAY CUP '84",
+      event_name: eventName.trim() || getTheme(previewTheme).defaultEventTitle,
       theme: previewTheme,
       golf_holes: golfHoles,
     });
@@ -56,10 +66,15 @@ export function LandingView({
   return (
     <main className="page-container">
       <section className="hero-banner">
+        <div className="hero-eyebrow font-display">
+          <span>{getTheme(previewTheme).badge} EDITION</span>
+          <span aria-hidden="true">•</span>
+          <span>6 PLAYABLE GAMES • ARCADE + PARTY LOUNGE</span>
+        </div>
         <h1 className="hero-title font-arcade">INSERT COIN FOR TEAM MORALE</h1>
         <p className="hero-subtitle">
-          Fast, silky-smooth 80s arcade sessions for up to 12 coworkers per room (8 for Racing)
-          plus unlimited live spectating. Create a company room and tee off in seconds.
+          Crisp 80s retro-arcade tournaments for up to 12 coworkers per room (8 for Racing) plus
+          unlimited live spectating—styled for any season or team celebration.
         </p>
       </section>
 
@@ -99,32 +114,24 @@ export function LandingView({
               <label className="form-label">Cup / Event Title</label>
               <input
                 className="input"
-                placeholder="HOLIDAY CUP '84"
+                placeholder="ARCADE CUP '84"
                 value={eventName}
-                onChange={(e) => setEventName(e.target.value)}
+                onChange={(e) => {
+                  setEventName(e.target.value);
+                  setEventNameEdited(true);
+                }}
                 maxLength={36}
               />
             </div>
           </div>
 
           <div className="form-group">
-            <label className="form-label">Arcade Theme</label>
-            <div className="segmented">
-              {(Object.keys(THEMES) as ThemeId[]).map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`segmented-btn ${previewTheme === id ? 'active' : ''}`}
-                  onClick={() => onPreviewThemeChange(id)}
-                >
-                  {THEMES[id].label}
-                </button>
-              ))}
-            </div>
+            <label className="form-label">Seasonal / Event Theme</label>
+            <ThemePicker value={previewTheme} onChange={handleThemePick} />
           </div>
 
           <div className="form-group">
-            <label className="form-label">Golf Round Length</label>
+            <label className="form-label">Default Golf Match Length</label>
             <div className="segmented">
               {[3, 6, 9].map((h) => (
                 <button
@@ -155,8 +162,8 @@ export function LandingView({
             <label className="form-label">5-Letter Room Code</label>
             <input
               className="input font-display"
-              style={{ letterSpacing: '0.2em', textTransform: 'uppercase', fontSize: 18 }}
-              placeholder="e.g. XMAS7"
+              style={{ letterSpacing: '0.22em', textTransform: 'uppercase', fontSize: 18 }}
+              placeholder="e.g. ARC84"
               value={roomCode}
               onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
               maxLength={6}
@@ -184,21 +191,29 @@ export function LandingView({
                 className={`segmented-btn ${joinRole === 'player' ? 'active' : ''}`}
                 onClick={() => setJoinRole('player')}
               >
-                🎮 PLAY (MAX 12)
+                PLAY (MAX 12)
               </button>
               <button
                 type="button"
                 className={`segmented-btn ${joinRole === 'spectator' ? 'active' : ''}`}
                 onClick={() => setJoinRole('spectator')}
               >
-                👀 SPECTATE LIVE
+                SPECTATE LIVE
               </button>
             </div>
           </div>
 
-          <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4, marginBottom: 18, lineHeight: 1.5 }}>
-            Tip: Open a second browser tab with the same room code to preview live round-robin turns
-            and Spectator ball-cam side by side!
+          <p
+            style={{
+              fontSize: 12,
+              color: 'var(--text-muted)',
+              marginTop: 6,
+              marginBottom: 18,
+              lineHeight: 1.55,
+            }}
+          >
+            Share your 5-letter room link in Slack or Teams. Coworkers can hop into the roster or
+            spectate live with chase cameras and railbird views.
           </p>
 
           <button type="submit" className="btn btn-secondary" style={{ width: '100%' }}>
@@ -207,29 +222,25 @@ export function LandingView({
         </form>
       </div>
 
-      {/* 4-Game Roadmap Showcase */}
+      {/* Arcade + Party Lounge Lineup Showcase */}
       <section className="arcade-panel">
         <h3 className="panel-title font-display">
-          <span>ARCADE CABINET LINEUP</span>
-          <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>PHASE 1: GLOBAL SHELL + GOLF</span>
+          <span>ARCADE CABINETS &amp; PARTY LOUNGE</span>
+          <span style={{ fontSize: 10, color: 'var(--accent-green)' }}>
+            ALL 6 GAMES ONLINE
+          </span>
         </h3>
         <div className="cabinet-grid">
           {GAME_CABINETS.map((cab) => (
-            <div
-              key={cab.id}
-              className={`cabinet-card ${cab.status === 'playable' ? 'selected' : 'locked'}`}
-              style={{ cursor: 'default' }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 22 }}>{cab.icon}</span>
-                <span className={`cabinet-badge ${cab.status === 'playable' ? 'ready' : 'soon'}`}>
-                  {cab.status === 'playable' ? 'PLAYABLE NOW' : 'NEXT PHASE'}
+            <div key={cab.id} className="cabinet-card showcase-card">
+              <div className="cabinet-art-frame">
+                <CabinetArtwork game={cab.id} />
+                <span className="cabinet-badge ready cabinet-art-badge">
+                  {cab.category === 'party' ? 'PARTY' : 'ARCADE'}
                 </span>
               </div>
-              <div className="font-display" style={{ fontWeight: 800, fontSize: 13 }}>
-                {cab.title}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--accent-primary)' }}>
+              <div className="cabinet-card-title font-display">{cab.title}</div>
+              <div className="cabinet-card-sub">
                 {cab.subtitle} • Max {cab.maxPlayers}
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.45 }}>

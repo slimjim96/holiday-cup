@@ -14,13 +14,13 @@ Designed for crisp, low-latency multiplayer sessions—up to **12 active players
 - **Controls:** Two separate timing meters — **Strength to Pin** → **Aim to Pin** (`Space` or Click to lock, `P` to peek at the green).
 
 ### 2. Turbo Bowl 1984 (Classic 10 Frames)
-- **Format:** Official 10-frame bowling rules (`0–300`, strike/spare bonuses, 3-ball 10th frame) in round-robin order with a classic 10-frame CRT scoreboard.
+- **Format:** Official 10-frame bowling rules (`0–300`, strike/spare bonuses, 3-ball 10th frame) in round-robin order with a classic 10-frame CRT scoreboard. The host can choose bumpers (on by default) or open gutters in the lobby.
 - **Visuals & Physics:** Elevated wide-perspective neon cosmic alley with maple lane sheen, 3D shaded pins & bowling ball, deterministic ball-pin chain-reaction physics, and a top-right 10-pin rack diagram.
 - **Controls:** 3-step timing challenge — **Lane Position sweep** → **Strength** → **Spin / Hook** (`Space` or Click to lock each step).
 
 ### 3. Pole Position GP (2-Lap Sprint • Max 8 Racers + Spectate)
-- **Format:** Simultaneous real-time 2-lap Grand Prix with `3… 2… 1… GO!` starting grid, live position chips, and checkered-flag podium Cup points. Spectators can click any racer chip to ride along on that car's chase camera.
-- **Visuals & Physics:** Pseudo-3D segment-rasterized highway with sweeping curves, hill-shaded elevation crests, **Turbo Speed-Up Pads**, oil slicks, hazard barriers, traffic pace cars, and live coworker rival cars.
+- **Format:** Simultaneous real-time 2-lap Grand Prix with `3… 2… 1… GO!` starting grid, live position chips, and checkered-flag podium Cup points. CPU rivals fill the grid up to 6 cars; they take finishing places but never Cup points. Spectators can click any racer chip to ride along on that car's chase camera.
+- **Visuals & Physics:** Pseudo-3D segment-rasterized highway with sweeping curves, hill-shaded elevation crests, **Turbo Speed-Up Pads**, oil slicks, hazard barriers, traffic pace cars, and live coworker rival cars. Tight corners need braking, cars bump, and tucking in behind a rival builds a slipstream.
 - **Controls:** `↑`/`W` Gas, `↓`/`S` Brake, `←`/`→` or `A`/`D` Steer.
 
 ### 4. Miami Hold'em (No-Limit Texas Hold'em • 10-Hand Sit-and-Go)
@@ -104,7 +104,7 @@ The built-in [SoundManager](client/src/services/sound.ts) synthesizes 80s Web Au
 - **UI / Global:** `click.mp3`, `meter_lock.mp3`, `turn_chime.mp3`, `fanfare.mp3`
 - **Golf:** `swing.mp3`, `bounce.mp3`, `bunker.mp3`, `water.mp3`, `tree.mp3`, `hole_in_one.mp3`
 - **Bowling:** `bowl_roll.mp3`, `pin_crash.mp3`, `gutter.mp3`, `strike.mp3`, `spare.mp3`
-- **Racing:** `race_beep.mp3`, `race_go.mp3`, `turbo_boost.mp3`, `crash.mp3`, `oil_spin.mp3`, `lap_chime.mp3`
+- **Racing:** `race_beep.mp3`, `race_go.mp3`, `turbo_boost.mp3`, `crash.mp3`, `oil_spin.mp3`, `car_bump.mp3`, `tire_squeal.mp3`, `lap_chime.mp3`
 - **Poker:** `card_deal.mp3`, `chip_bet.mp3`, `check_tap.mp3`, `fold_whoosh.mp3`, `pot_win.mp3`
 
 ---

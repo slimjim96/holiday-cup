@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import Phaser from 'phaser';
 import type { GolfStateSnapshot, MemberView, ThemeId } from '../../types/protocol';
+import { mountArcadeGame } from '../shared/ArcadeScene';
 import { GolfScene } from './GolfScene';
 
 interface GolfCanvasProps {
@@ -8,45 +8,35 @@ interface GolfCanvasProps {
   members: MemberView[];
   myId: string | null;
   theme: ThemeId;
+  companyName: string;
   onSubmitShot: (power: number, aim: number) => void;
 }
 
-export function GolfCanvas({ golf, members, myId, theme, onSubmitShot }: GolfCanvasProps) {
+export function GolfCanvas({
+  golf,
+  members,
+  myId,
+  theme,
+  companyName,
+  onSubmitShot,
+}: GolfCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<GolfScene | null>(null);
-  const gameRef = useRef<Phaser.Game | null>(null);
   const submitRef = useRef(onSubmitShot);
   submitRef.current = onSubmitShot;
 
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
-    container.innerHTML = '';
-
     const scene = new GolfScene();
     sceneRef.current = scene;
-    scene.setBridge(myId, theme, members, {
+    scene.setBridge(myId, theme, companyName, members, {
       onSubmitShot: (power, aim) => submitRef.current(power, aim),
     });
 
-    const game = new Phaser.Game({
-      type: Phaser.AUTO,
-      parent: container,
-      width: 1280,
-      height: 720,
-      backgroundColor: '#071a20',
-      scale: {
-        mode: Phaser.Scale.FIT,
-        autoCenter: Phaser.Scale.CENTER_BOTH,
-      },
-      scene: [scene],
-    });
-    gameRef.current = game;
-
+    const unmount = mountArcadeGame(container, scene, '#071a20', { portraitOnPhones: true });
     return () => {
-      game.destroy(true);
-      container.innerHTML = '';
-      gameRef.current = null;
+      unmount();
       sceneRef.current = null;
     };
   }, []);
@@ -54,11 +44,11 @@ export function GolfCanvas({ golf, members, myId, theme, onSubmitShot }: GolfCan
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
-    scene.setBridge(myId, theme, members, {
+    scene.setBridge(myId, theme, companyName, members, {
       onSubmitShot: (power, aim) => submitRef.current(power, aim),
     });
     scene.syncState(golf, myId);
-  }, [golf, members, myId, theme]);
+  }, [golf, members, myId, theme, companyName]);
 
   return (
     <div className="arcade-viewport-frame">

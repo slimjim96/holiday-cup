@@ -9,7 +9,7 @@ const GRAVITY_YDS: f64 = 10.72;
 const LAUNCH_ANGLE_RAD: f64 = 36.0 * PI / 180.0;
 const AIM_MAX_ANGLE_RAD: f64 = 19.0 * PI / 180.0;
 const AIM_TIMEOUT_MS: u64 = 35_000;
-const SHOT_SUMMARY_MS: u64 = 6_500;
+const SHOT_SUMMARY_MS: u64 = 8_000; // includes ~2s holding on the ball before the scorecard
 const HOLE_SUMMARY_MS: u64 = 8_000;
 
 /// Deterministic splitmix64 PRNG so every room/hole seed generates identical courses & physics.
@@ -520,7 +520,7 @@ pub fn generate_hole(hole_number: u8, seed: u64) -> GolfHole {
     // Elevated or slightly terraced green plateau (-1.5 .. +4.0 yds)
     let green_elevation = (rng.range(-1.2, 4.2) * 10.0).round() / 10.0;
 
-    GolfHole {
+    let mut hole = GolfHole {
         hole_number,
         seed,
         name: HOLE_NAMES[name_idx].to_string(),
@@ -539,7 +539,53 @@ pub fn generate_hole(hole_number: u8, seed: u64) -> GolfHole {
         trees,
         hills,
         green_elevation,
+        pin_power: 0.80,
+        wind_push_right_ft: 0.0,
+        wind_push_long_ft: 0.0,
+    };
+    calibrate_hole(&mut hole);
+    hole
+}
+
+/// Works out what the HUD should tell the player, using the same physics as a real shot:
+/// the power that reaches the pin in calm air over this terrain, and how far the wind
+/// moves that shot's first landing point.
+fn calibrate_hole(hole: &mut GolfHole) {
+    let probe = GolfPlayerMeta {
+        id: String::new(),
+        name: String::new(),
+        initials: String::new(),
+        color: String::new(),
+    };
+    let mut calm = hole.clone();
+    calm.wind_x = 0.0;
+    calm.wind_y = 0.0;
+
+    let mut best = (f64::MAX, hole.pin_power);
+    for step in 60..=100 {
+        let power = step as f64 / 100.0;
+        let shot = simulate_shot(&calm, &probe, power, 0.0, false);
+        if shot.distance_ft < best.0 {
+            best = (shot.distance_ft, power);
+        }
     }
+    hole.pin_power = best.1;
+
+    let still = first_landing(&simulate_shot(&calm, &probe, best.1, 0.0, false));
+    let windy = first_landing(&simulate_shot(hole, &probe, best.1, 0.0, false));
+    let (dx, dy) = (windy.0 - still.0, windy.1 - still.1);
+    let pin_dist = hole.pin_x.hypot(hole.pin_y).max(1.0);
+    let (ux, uy) = (hole.pin_x / pin_dist, hole.pin_y / pin_dist);
+    hole.wind_push_right_ft = ((dx * uy - dy * ux) * 3.0).round();
+    hole.wind_push_long_ft = ((dx * ux + dy * uy) * 3.0).round();
+}
+
+fn first_landing(shot: &GolfShotRecord) -> (f64, f64) {
+    shot.trajectory
+        .iter()
+        .find(|p| !matches!(p.event, TrajectoryEvent::None | TrajectoryEvent::Launch))
+        .map(|p| (p.x, p.y))
+        .unwrap_or((shot.landing_x, shot.landing_y))
 }
 
 /// Evaluates the deterministic 3D ground height (yards) at any `(x, y)` on the hole.
@@ -909,5 +955,25 @@ mod tests {
             s1.distance_ft,
             s1.surface
         );
+    }
+
+    #[test]
+    fn pin_mark_reaches_the_pin_on_real_terrain() {
+        let player = GolfPlayerMeta {
+            id: "p1".into(),
+            name: "Alex".into(),
+            initials: "ALX".into(),
+            color: "#38f9ff".into(),
+        };
+        let mut distances: Vec<f64> = (0..200u64)
+            .map(|seed| {
+                let mut hole = generate_hole(1, seed * 7919 + 13);
+                hole.wind_x = 0.0;
+                hole.wind_y = 0.0;
+                simulate_shot(&hole, &player, hole.pin_power, 0.0, false).distance_ft
+            })
+            .collect();
+        distances.sort_by(f64::total_cmp);
+        assert!(distances[100] <= 6.0, "median calm miss was {} ft", distances[100]);
     }
 }
