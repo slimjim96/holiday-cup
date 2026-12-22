@@ -82,7 +82,6 @@ pub struct RoomConfig {
     pub theme: ThemeId,
     pub selected_game: GameKind,
     pub golf_holes: u8, // 3, 6, or 9
-    pub bowling_bumpers: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,7 +355,6 @@ pub struct BowlingStateSnapshot {
     pub server_now_ms: u64,
     pub last_roll: Option<BowlingRollRecord>,
     pub sheets: Vec<BowlingPlayerSheet>,
-    pub bumpers: bool,
 }
 
 // ============================================================
@@ -695,7 +693,6 @@ pub enum ClientMessage {
         theme: Option<ThemeId>,
         selected_game: Option<GameKind>,
         golf_holes: Option<u8>,
-        bowling_bumpers: Option<bool>,
         company_name: Option<String>,
         event_name: Option<String>,
     },
