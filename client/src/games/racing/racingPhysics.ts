@@ -4,8 +4,8 @@ import type { RacingTrack, TrackObjectDef } from '../../types/protocol';
 export const MAX_NORMAL_SPEED = 174; // MPH display & units/sec scaling
 export const MAX_TURBO_SPEED = 236;
 export const SPEED_TO_UNITS = 0.62; // 174 MPH -> ~108 track units/sec (~45s for 2 laps)
-const STEER_RATE = 1.5;
-const CORNER_PUSH = 3.2;
+export const STEER_RATE = 1.5;
+export const CORNER_PUSH = 3.2;
 const CURVE_BLEND = 22;
 const TRAFFIC_SPEED_UNITS = 38;
 
